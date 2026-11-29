@@ -136,7 +136,11 @@ func newWalker(zr *zip.Reader) (*Walker, error) {
 	if sheets := root.child("sheets"); sheets != nil {
 		for _, s := range sheets.elements("sheet") {
 			r, ok := targets[s.attr("id")]
-			if !ok || !strings.HasSuffix(r.typ, "/worksheet") {
+			if !ok {
+				// Une feuille sans partie serait recopiée sans être lue.
+				return nil, fmt.Errorf("feuille sans relation dans le classeur (%s)", s.attr("id"))
+			}
+			if !strings.HasSuffix(r.typ, "/worksheet") {
 				continue // feuille de graphique, de dialogue ou macro : pas de cellules
 			}
 			p, err := w.parsed(r.target)
@@ -466,6 +470,7 @@ func (w *Walker) SaveTo(ctx context.Context, outputPath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	w.dropStaleResults()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for _, p := range w.parts {
@@ -484,6 +489,63 @@ func (w *Walker) SaveTo(ctx context.Context, outputPath string) error {
 		return err
 	}
 	return os.WriteFile(outputPath, buf.Bytes(), 0o600)
+}
+
+// dropStaleResults retire, dans un classeur dont des cellules ont été
+// réécrites, le résultat en cache des formules à résultat non textuel, et
+// demande un recalcul à l'ouverture (calcPr fullCalcOnLoad). Sans cela, =B2
+// afficherait encore le téléphone que B2 portait avant d'être remplacé, tant
+// que le tableur ne recalcule pas. Les résultats texte (t="str") sont des
+// segments : ils ont déjà été anonymisés.
+func (w *Walker) dropStaleResults() {
+	modified := w.shared != nil && w.shared.dirty
+	for _, sh := range w.sheets {
+		modified = modified || sh.part.dirty
+	}
+	if !modified {
+		return
+	}
+	for _, sh := range w.sheets {
+		for _, row := range sh.part.tree.root().child("sheetData").elements("row") {
+			for _, c := range row.elements("c") {
+				if c.child("f") == nil || c.attr("t") == "str" || c.attr("t") == "inlineStr" {
+					continue
+				}
+				kept := c.children[:0]
+				for _, ch := range c.children {
+					if !ch.is("v") {
+						kept = append(kept, ch)
+					}
+				}
+				if len(kept) != len(c.children) {
+					c.children = kept
+					sh.part.dirty = true
+				}
+			}
+		}
+	}
+	wb := w.workbook().root()
+	if wb == nil {
+		return
+	}
+	calc := wb.child("calcPr")
+	if calc == nil {
+		// calcPr suit definedNames dans l'ordre du schéma, et précède
+		// oleSize, customWorkbookViews, pivotCaches…
+		calc = &node{kind: kindElement, name: prefix(wb.name) + "calcPr"}
+		at := len(wb.children)
+		after := map[string]bool{"oleSize": true, "customWorkbookViews": true, "pivotCaches": true, "smartTagPr": true,
+			"smartTagTypes": true, "webPublishing": true, "fileRecoveryPr": true, "webPublishObjects": true, "extLst": true}
+		for i, ch := range wb.children {
+			if ch.kind == kindElement && after[localName(ch.name)] {
+				at = i
+				break
+			}
+		}
+		wb.children = append(wb.children[:at], append([]*node{calc}, wb.children[at:]...)...)
+	}
+	calc.setAttr("", "fullCalcOnLoad", "1")
+	w.wb.dirty = true
 }
 
 // writeEntry écrit une entrée avec son CRC et ses tailles dans l'en-tête
@@ -676,6 +738,13 @@ func (w *Walker) ReadOnlyText() []docprocessor.ReadOnlyRegion {
 			}
 		}
 		add(fmt.Sprintf("feuille %d : texte des formules", i+1), formulas)
+
+		// Liens hypertexte : texte affiché, info-bulle, cible interne.
+		var links []string
+		for _, h := range root.findAll("hyperlink") {
+			links = append(links, h.attr("display"), h.attr("tooltip"), h.attr("location"))
+		}
+		add(fmt.Sprintf("feuille %d : liens hypertexte", i+1), links)
 	}
 
 	var headers []string

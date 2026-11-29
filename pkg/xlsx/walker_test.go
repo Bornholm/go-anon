@@ -482,3 +482,74 @@ func TestSanitizeRevisions(t *testing.T) {
 		t.Errorf("historique non signalé : %v", report.Unprocessed)
 	}
 }
+
+// Une formule numérique perd son résultat en cache quand le classeur est
+// réécrit, et le classeur demande un recalcul : =B2 ne garde pas le
+// téléphone remplacé dans B2.
+func TestStaleFormulaResults(t *testing.T) {
+	parts := fixture()
+	parts["xl/worksheets/sheet2.xml"] = `<?xml version="1.0"?><worksheet ` + ns + `><sheetData>` +
+		`<row r="1"><c r="A1"><v>612345678</v></c><c r="B1"><f>A1</f><v>612345678</v></c></row></sheetData></worksheet>`
+	w := open(t, writeFixture(t, parts))
+	w.Walk(func(s docprocessor.Segment) error {
+		if s.Text == "612345678" {
+			s.Replace("⟦TEL_1⟧")
+		}
+		return nil
+	})
+	out := filepath.Join(t.TempDir(), "out.xlsx")
+	if err := w.SaveTo(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"} {
+		if got := readPart(t, out, name); strings.Contains(got, "612345678") {
+			t.Errorf("%s garde le nombre : %s", name, got)
+		}
+	}
+	if sheet2 := readPart(t, out, "xl/worksheets/sheet2.xml"); !strings.Contains(sheet2, `<c r="B1"><f>A1</f></c>`) {
+		t.Errorf("la formule doit rester, sans résultat : %s", sheet2)
+	}
+	wb := readPart(t, out, "xl/workbook.xml")
+	if !strings.Contains(wb, `</definedNames><calcPr fullCalcOnLoad="1"/></workbook>`) {
+		t.Errorf("recalcul non demandé, ou calcPr mal placé : %s", wb)
+	}
+}
+
+// Un classeur que rien n'a réécrit est recopié tel quel.
+func TestUnmodifiedKeepsResults(t *testing.T) {
+	in := writeFixture(t, fixture())
+	w := open(t, in)
+	out := filepath.Join(t.TempDir(), "out.xlsx")
+	if err := w.SaveTo(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	if got := readPart(t, out, "xl/workbook.xml"); got != fixture()["xl/workbook.xml"] {
+		t.Errorf("workbook.xml modifié : %s", got)
+	}
+}
+
+// Une feuille dont la relation manque fait échouer l'ouverture.
+func TestMissingSheetRelation(t *testing.T) {
+	parts := fixture()
+	parts["xl/workbook.xml"] = strings.Replace(parts["xl/workbook.xml"], `r:id="rId2"`, `r:id="rId9"`, 1)
+	if _, err := NewWalkerFromFile(writeFixture(t, parts)); err == nil {
+		t.Fatal("erreur attendue")
+	}
+}
+
+// Le texte affiché et l'info-bulle des liens sont exposés en lecture seule.
+func TestReadOnlyHyperlinks(t *testing.T) {
+	parts := fixture()
+	parts["xl/worksheets/sheet2.xml"] = `<?xml version="1.0"?><worksheet ` + ns + `><sheetData/>` +
+		`<hyperlinks><hyperlink ref="A1" r:id="rId1" display="Écrire à Léa Girard" tooltip="lea.girard@example.org"/></hyperlinks></worksheet>`
+	w := open(t, writeFixture(t, parts))
+	var got string
+	for _, r := range w.ReadOnlyText() {
+		if r.Label == "feuille 2 : liens hypertexte" {
+			got = r.Text
+		}
+	}
+	if !strings.Contains(got, "Léa Girard") || !strings.Contains(got, "lea.girard@example.org") {
+		t.Errorf("liens : %q", got)
+	}
+}

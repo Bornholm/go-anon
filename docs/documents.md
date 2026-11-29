@@ -34,8 +34,9 @@ cellules ligne par ligne : le modèle lit les valeurs d'une ligne à la suite.
   retirées.
 - Un nombre constant (téléphone, code postal, identifiant) remplacé devient une
   chaîne en ligne. Le résultat d'une formule n'est remplacé que s'il est du
-  texte, et la formule reste : un tableur qui recalcule repart des cellules
-  anonymisées.
+  texte, et la formule reste. Dans un classeur réécrit, les autres résultats
+  en cache des formules sont retirés et le recalcul est demandé à l'ouverture
+  (`calcPr fullCalcOnLoad`) : `=B2` ne garde pas le téléphone que portait `B2`.
 - Les cellules d'en-tête d'un tableau (Ctrl+L) ne sont pas réécrites : Excel
   exige qu'elles restent égales au nom de colonne déclaré dans le tableau. Une
   cellule de données qui cite la même chaîne partagée est rendue à part, et
@@ -51,7 +52,7 @@ Ce que le walker ne réécrit pas sans casser le classeur est exposé en lecture
 seule (`ReadOnlyText`), contrôlé par le pipeline et signalé dans
 `Report.RegionLeaks` : noms des feuilles, noms définis, en-têtes et pieds de
 page, chaînes littérales des formules (cellules, validation des données, mise
-en forme conditionnelle), noms de colonnes des tableaux, zones de texte et
+en forme conditionnelle), texte affiché et info-bulle des liens hypertexte, noms de colonnes des tableaux, zones de texte et
 formes des dessins, titres et étiquettes des graphiques, valeurs en cache des
 graphiques, des tableaux croisés et des liaisons externes.
 
