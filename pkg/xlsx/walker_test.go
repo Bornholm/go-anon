@@ -563,6 +563,7 @@ func TestStaleArrayAndSharedResults(t *testing.T) {
 		`<c r="B1"><f t="array" ref="B1:C1">A1:A1*1</f><v>612345678</v></c><c r="C1"><v>698765432</v></c></row>` +
 		`<row r="2"><c r="B2"><f t="shared" ref="B2:B3" si="0">A1</f><v>612345678</v></c></row>` +
 		`<row r="3"><c r="B3"><f t="shared" si="0"/><v>698765432</v></c><c r="C3" t="b"><f>A1=0</f><v>0</v></c><c r="D3"><v>777</v></c></row>` +
+		`<row r="4"><c r="E4"><f t="dataTable" ref="E4:F4" dt2D="0" dtr="0" r1="A1"/><v>612345678</v></c><c r="F4"><v>698765432</v></c></row>` +
 		`</sheetData></worksheet>`
 	w := open(t, writeFixture(t, parts))
 	w.Walk(func(s docprocessor.Segment) error {

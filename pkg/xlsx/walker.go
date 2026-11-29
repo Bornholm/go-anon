@@ -44,6 +44,10 @@ type sheet struct {
 	part *part
 	// header désigne les cellules d'en-tête des tableaux (Ctrl+L) : Excel exige
 	// qu'elles restent identiques au nom de colonne déclaré dans le tableau.
+	// Une cellule est reconnue par sa référence @r, que les producteurs
+	// courants écrivent toujours ; sans elle, l'en-tête serait réécrit et
+	// Excel le réparerait, sans fuite : les noms de colonnes restent exposés
+	// en lecture seule.
 	header map[cellRef]bool
 }
 
@@ -507,13 +511,15 @@ func (w *Walker) dropStaleResults() {
 	}
 	for _, sh := range w.sheets {
 		rows := sh.part.tree.root().child("sheetData").elements("row")
-		// Une formule matricielle n'est portée que par la cellule maîtresse
-		// (<f t="array" ref="A1:B3">) : les autres cellules de la plage n'ont
-		// que leur résultat.
+		// Une formule matricielle ou une table de données n'est portée que par
+		// la cellule maîtresse (<f t="array" ref="A1:B3">, t="dataTable") : les
+		// autres cellules de la plage n'ont que leur résultat. Elles sont
+		// situées par leur référence @r, que les producteurs courants (Excel,
+		// LibreOffice, openpyxl, OpenXML SDK) écrivent toujours.
 		var arrays [][2]cellRef
 		for _, row := range rows {
 			for _, c := range row.elements("c") {
-				if f := c.child("f"); f != nil && f.attr("t") == "array" {
+				if f := c.child("f"); f != nil && (f.attr("t") == "array" || f.attr("t") == "dataTable") {
 					if from, to, ok := parseRange(f.attr("ref")); ok {
 						arrays = append(arrays, [2]cellRef{from, to})
 					}
