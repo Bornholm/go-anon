@@ -72,6 +72,50 @@ func buildSizedPDF(t *testing.T, w, h float64, content string) string {
 	})
 }
 
+// TestWalk_RendLeRemplacement vérifie qu'un second parcours voit le texte
+// remplacé, comme avec les walkers DOCX et ODT : un appelant qui relit le
+// document pseudonymisé pour y caviarder les pseudonymes ne voyait sinon que
+// l'original.
+func TestWalk_RendLeRemplacement(t *testing.T) {
+	src := buildSizedPDF(t, 300, 100, "BT /F1 12 Tf 10 50 Td (Jean Dupont) Tj ET")
+	dw, err := NewWalkerFromFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	collect := func(seg docprocessor.Segment) error {
+		texts = append(texts, seg.Text)
+		return nil
+	}
+	if err := dw.Walk(func(seg docprocessor.Segment) error {
+		seg.Replace("⟦PER_1_ab⟧")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dw.Walk(collect); err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 1 || texts[0] != "⟦PER_1_ab⟧" {
+		t.Fatalf("second parcours : %q, want [⟦PER_1_ab⟧]", texts)
+	}
+	out := filepath.Join(t.TempDir(), "out.pdf")
+	if err := dw.(docprocessor.Saver).SaveTo(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	ow, err := NewWalkerFromFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts = nil
+	if err := ow.Walk(collect); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(texts, " "); strings.Contains(got, "Dupont") || !strings.Contains(got, "[PER_1_ab]") {
+		t.Fatalf("PDF écrit : %q", got)
+	}
+}
+
 // buildImagePDF assemble un PDF d'une page portant img comme XObject /Im0.
 // L'image est stockée en RGB non compressé : la taille importe peu ici, la
 // lisibilité du fixture beaucoup.

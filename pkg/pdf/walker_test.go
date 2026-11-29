@@ -12,6 +12,15 @@ func TestEncodePDFString_CaractereHorsWinAnsi(t *testing.T) {
 	}
 }
 
+func TestEncodePDFString_CrochetsDesPseudonymes(t *testing.T) {
+	// Les crochets blancs des pseudonymes sont hors WinAnsi : rendus en « ? »,
+	// « ⟦PER_1_ab⟧ » devenait « ?PER_1_ab? ».
+	got := string(encodePDFString("⟦PER_1_ab⟧", false))
+	if got != "([PER_1_ab])" {
+		t.Errorf("encodePDFString = %q, want %q", got, "([PER_1_ab])")
+	}
+}
+
 func TestEncodePDFString_UnOctetParRune(t *testing.T) {
 	// Le masque doit garder la largeur du texte remplacé : une rune non
 	// représentable ne doit pas produire plusieurs octets.
