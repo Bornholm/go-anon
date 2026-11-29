@@ -37,6 +37,8 @@ cellules ligne par ligne : le modèle lit les valeurs d'une ligne à la suite.
   texte, et la formule reste. Dans un classeur réécrit, les autres résultats
   en cache des formules sont retirés et le recalcul est demandé à l'ouverture
   (`calcPr fullCalcOnLoad`) : `=B2` ne garde pas le téléphone que portait `B2`.
+  Les cellules d'une plage matricielle, dont seule la maîtresse porte la
+  formule, perdent aussi le leur.
 - Les cellules d'en-tête d'un tableau (Ctrl+L) ne sont pas réécrites : Excel
   exige qu'elles restent égales au nom de colonne déclaré dans le tableau. Une
   cellule de données qui cite la même chaîne partagée est rendue à part, et

@@ -553,3 +553,36 @@ func TestReadOnlyHyperlinks(t *testing.T) {
 		t.Errorf("liens : %q", got)
 	}
 }
+
+// Formules matricielle et partagée, résultat booléen : les résultats en
+// cache sont retirés, et le type d'une valeur retirée avec elle.
+func TestStaleArrayAndSharedResults(t *testing.T) {
+	parts := fixture()
+	parts["xl/worksheets/sheet2.xml"] = `<?xml version="1.0"?><worksheet ` + ns + `><sheetData>` +
+		`<row r="1"><c r="A1"><v>612345678</v></c>` +
+		`<c r="B1"><f t="array" ref="B1:C1">A1:A1*1</f><v>612345678</v></c><c r="C1"><v>698765432</v></c></row>` +
+		`<row r="2"><c r="B2"><f t="shared" ref="B2:B3" si="0">A1</f><v>612345678</v></c></row>` +
+		`<row r="3"><c r="B3"><f t="shared" si="0"/><v>698765432</v></c><c r="C3" t="b"><f>A1=0</f><v>0</v></c><c r="D3"><v>777</v></c></row>` +
+		`</sheetData></worksheet>`
+	w := open(t, writeFixture(t, parts))
+	w.Walk(func(s docprocessor.Segment) error {
+		if s.Text == "612345678" {
+			s.Replace("⟦TEL_1⟧")
+		}
+		return nil
+	})
+	out := filepath.Join(t.TempDir(), "out.xlsx")
+	if err := w.SaveTo(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	sheet := readPart(t, out, "xl/worksheets/sheet2.xml")
+	for _, leak := range []string{"612345678", "698765432", `t="b"`} {
+		if strings.Contains(sheet, leak) {
+			t.Errorf("%q reste : %s", leak, sheet)
+		}
+	}
+	// Une constante hors formule reste.
+	if !strings.Contains(sheet, `<c r="D3"><v>777</v></c>`) {
+		t.Errorf("constante retirée : %s", sheet)
+	}
+}

@@ -506,9 +506,36 @@ func (w *Walker) dropStaleResults() {
 		return
 	}
 	for _, sh := range w.sheets {
-		for _, row := range sh.part.tree.root().child("sheetData").elements("row") {
+		rows := sh.part.tree.root().child("sheetData").elements("row")
+		// Une formule matricielle n'est portée que par la cellule maîtresse
+		// (<f t="array" ref="A1:B3">) : les autres cellules de la plage n'ont
+		// que leur résultat.
+		var arrays [][2]cellRef
+		for _, row := range rows {
 			for _, c := range row.elements("c") {
-				if c.child("f") == nil || c.attr("t") == "str" || c.attr("t") == "inlineStr" {
+				if f := c.child("f"); f != nil && f.attr("t") == "array" {
+					if from, to, ok := parseRange(f.attr("ref")); ok {
+						arrays = append(arrays, [2]cellRef{from, to})
+					}
+				}
+			}
+		}
+		inArray := func(c *node) bool {
+			ref, ok := parseRef(c.attr("r"))
+			if !ok {
+				return false
+			}
+			for _, a := range arrays {
+				if ref.col >= a[0].col && ref.col <= a[1].col && ref.row >= a[0].row && ref.row <= a[1].row {
+					return true
+				}
+			}
+			return false
+		}
+		for _, row := range rows {
+			for _, c := range row.elements("c") {
+				t := c.attr("t")
+				if t == "str" || t == "inlineStr" || t == "s" || (c.child("f") == nil && !inArray(c)) {
 					continue
 				}
 				kept := c.children[:0]
@@ -519,6 +546,9 @@ func (w *Walker) dropStaleResults() {
 				}
 				if len(kept) != len(c.children) {
 					c.children = kept
+					// Sans valeur, un type booléen, erreur ou date ne
+					// désigne plus rien.
+					c.removeAttr("t")
 					sh.part.dirty = true
 				}
 			}
