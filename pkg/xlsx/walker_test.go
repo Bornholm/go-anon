@@ -457,3 +457,28 @@ func TestFormulaResultWhitespaceAndZip(t *testing.T) {
 		}
 	}
 }
+
+// L'historique d'un classeur partagé est compté par partie, sous
+// xl/revisions/ seulement, et signalé.
+func TestSanitizeRevisions(t *testing.T) {
+	parts := fixture()
+	parts["xl/revisions/revisionHeaders.xml"] = `<?xml version="1.0"?><headers ` + ns + ` guid="{1}"><header guid="{2}" userName="Jeanne Martin"/></headers>`
+	parts["xl/revisions/revisionLog1.xml"] = `<?xml version="1.0"?><revisions ` + ns + `><rcc rId="1" sId="1"/></revisions>`
+	// Hors xl/revisions/, une racine <headers> n'est pas un historique.
+	parts["xl/other/headers.xml"] = `<?xml version="1.0"?><headers/>`
+	w := open(t, writeFixture(t, parts))
+	report, err := w.Sanitize(docprocessor.DefaultSanitizePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.RevisionsFound != 2 {
+		t.Errorf("RevisionsFound = %d, want 2", report.RevisionsFound)
+	}
+	found := false
+	for _, u := range report.Unprocessed {
+		found = found || strings.Contains(u, "révisions")
+	}
+	if !found {
+		t.Errorf("historique non signalé : %v", report.Unprocessed)
+	}
+}
