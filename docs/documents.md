@@ -12,6 +12,7 @@ les surfaces cachées (métadonnées, commentaires, révisions).
 | ODT     | `pkg/odt`  | parsing XML en mémoire, réécriture in-place, resérialisation ZIP |
 | CSV/TSV | `pkg/csv`  | au fil de l'eau, cellule par cellule ; séparateur, BOM et CRLF conservés |
 | PDF     | `pkg/pdf`  | lecture seule (pdfcpu), extraction texte avec offsets, redact    |
+| XLSX    | `pkg/xlsx` | cellules ligne par ligne (chaînes partagées, en ligne, résultats texte des formules, nombres constants), resérialisation ZIP |
 
 ```bash
 # La langue est détectée automatiquement (-lang auto par défaut)
@@ -19,6 +20,43 @@ anon-doc -model auto -input rapport.docx -output rapport_anon.docx
 # Format tabulaire, stratégie de caviardage
 anon-doc -model auto -lang fr -strategy redact -input data.csv -output data_anon.csv
 ```
+
+### Classeurs XLSX
+
+Le walker XLSX parcourt les feuilles dans l'ordre du classeur et leurs
+cellules ligne par ligne : le modèle lit les valeurs d'une ligne à la suite.
+
+- Une chaîne partagée n'est rendue qu'une fois, à sa première cellule : la
+  réécrire change toutes les cellules qui la citent. Les chaînes partagées
+  qu'aucune cellule ne cite, invisibles dans Excel, sont rendues en dernier.
+- Un texte en plusieurs runs de mises en forme différentes est réécrit dans le
+  premier run, qui garde sa mise en forme ; les lectures phonétiques sont
+  retirées.
+- Un nombre constant (téléphone, code postal, identifiant) remplacé devient une
+  chaîne en ligne. Le résultat d'une formule n'est remplacé que s'il est du
+  texte, et la formule reste. Dans un classeur réécrit, les autres résultats
+  en cache des formules sont retirés et le recalcul est demandé à l'ouverture
+  (`calcPr fullCalcOnLoad`) : `=B2` ne garde pas le téléphone que portait `B2`.
+  Les cellules d'une plage matricielle, dont seule la maîtresse porte la
+  formule, perdent aussi le leur.
+- Les cellules d'en-tête d'un tableau (Ctrl+L) ne sont pas réécrites : Excel
+  exige qu'elles restent égales au nom de colonne déclaré dans le tableau. Une
+  cellule de données qui cite la même chaîne partagée est rendue à part, et
+  remplacée en chaîne en ligne.
+
+`Walk` rend chaque texte seul. `Walker.Rows` donne en plus, en lecture seule,
+les lignes de chaque feuille, chaque texte à l'index de sa colonne : un appelant
+peut ainsi faire lire au modèle une cellule avec sa ligne et l'en-tête de sa
+colonne, comme une ligne de CSV (cf. `csv.LooksLikeHeader`), puis lui rendre
+les entités trouvées quand le pipeline lui présente le segment.
+
+Ce que le walker ne réécrit pas sans casser le classeur est exposé en lecture
+seule (`ReadOnlyText`), contrôlé par le pipeline et signalé dans
+`Report.RegionLeaks` : noms des feuilles, noms définis, en-têtes et pieds de
+page, chaînes littérales des formules (cellules, validation des données, mise
+en forme conditionnelle), texte affiché et info-bulle des liens hypertexte, noms de colonnes des tableaux, zones de texte et
+formes des dessins, titres et étiquettes des graphiques, valeurs en cache des
+graphiques, des tableaux croisés et des liaisons externes.
 
 ## Fichiers volumineux : traitement au fil de l'eau
 
@@ -97,7 +135,8 @@ resserrent la détection.
 Un document « anonymisé » ne se limite pas à son texte visible. Un DOCX porte
 l'auteur et le dernier modificateur dans ses propriétés, du texte supprimé dans
 ses révisions, des commentaires ; un PDF un dictionnaire Info et des métadonnées
-XMP ; un ODT un `meta.xml`. `anon-doc` purge ces surfaces avant d'écrire (option
+XMP ; un ODT un `meta.xml` ; un XLSX des notes, des fils de commentaires et
+leurs auteurs. `anon-doc` purge ces surfaces avant d'écrire (option
 `-sanitize`, activée par défaut) :
 
 ```bash
@@ -109,6 +148,7 @@ anon-doc -model auto -strict -input rapport.docx -output rapport_anon.docx
 | DOCX   | `docProps` purgés, commentaires supprimés, révisions **détectées** |
 | ODT    | `meta.xml` purgé, annotations et modifications suivies retirées    |
 | PDF    | dictionnaire Info et métadonnées XMP purgés, annotations signalées |
+| XLSX   | `docProps` purgés, commentaires et auteurs vidés, historique de classeur partagé et liens `mailto:`/`tel:` signalés |
 | CSV    | aucune surface cachée (le fichier est son texte visible)           |
 
 Certaines surfaces ne se neutralisent pas avec garantie : les révisions DOCX,

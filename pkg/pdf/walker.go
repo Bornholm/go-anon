@@ -154,12 +154,19 @@ func NewWalkerFromFile(path string) (docprocessor.Walker, error) {
 	return w, nil
 }
 
+// Walk rend les segments dans l'ordre des pages. Un segment remplacé rend son
+// remplacement, comme les walkers DOCX et ODT, dont le texte est réécrit en
+// place : un second parcours voit le document tel qu'il sera écrit.
 func (w *Walker) Walk(fn func(docprocessor.Segment) error) error {
 	for i := range w.segments {
 		i := i
 		seg := &w.segments[i]
+		text := seg.text
+		if seg.modified {
+			text = seg.replacement
+		}
 		if err := fn(docprocessor.Segment{
-			Text: seg.text,
+			Text: text,
 			Replace: func(anonymized string) {
 				seg.replacement = anonymized
 				seg.modified = true
@@ -1097,11 +1104,18 @@ const tjSpaceThreshold = 150
 // caviardées.
 //
 // Les caractères de bloc servent au caviardage et doivent rester opaques : ils
-// deviennent des dièses. Le reste devient un point d'interrogation, qui signale
-// la perte sans prétendre l'avoir évitée.
+// deviennent des dièses. Les crochets blancs des pseudonymes (⟦PER_1_…⟧)
+// deviennent des crochets droits, qui gardent le pseudonyme lisible. Le reste
+// devient un point d'interrogation, qui signale la perte sans prétendre l'avoir
+// évitée.
 func substituteWinAnsi(r rune) byte {
-	if r >= 0x2580 && r <= 0x259F { // Block Elements
+	switch {
+	case r >= 0x2580 && r <= 0x259F: // Block Elements
 		return '#'
+	case r == '⟦':
+		return '['
+	case r == '⟧':
+		return ']'
 	}
 	return '?'
 }

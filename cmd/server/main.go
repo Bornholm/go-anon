@@ -29,6 +29,7 @@ import (
 	"github.com/bornholm/go-anon/pkg/ner"
 	pkgodt "github.com/bornholm/go-anon/pkg/odt"
 	pkgpdf "github.com/bornholm/go-anon/pkg/pdf"
+	pkgxlsx "github.com/bornholm/go-anon/pkg/xlsx"
 )
 
 var version = "dev"
@@ -39,6 +40,7 @@ var walkerFactories = map[string]walkerFactory{
 	".docx": pkgdocx.NewWalkerFromFile,
 	".odt":  pkgodt.NewWalkerFromFile,
 	".pdf":  pkgpdf.NewWalkerFromFile,
+	".xlsx": pkgxlsx.NewWalkerFromFile,
 }
 
 // streamFactory prépare le traitement au fil de l'eau d'un document, lu dans r
@@ -62,6 +64,7 @@ var docMimeTypes = map[string]string{
 	".csv":  "text/csv",
 	".tsv":  "text/tab-separated-values",
 	".pdf":  "application/pdf",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
 //go:embed index.html

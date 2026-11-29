@@ -157,6 +157,7 @@ Points de configuration importants (cf. `pkg/ner` et `goanon.go`) :
 | `pkg/odt`          | `Walker` ODT : parsing XML en mémoire, réécriture in-place, resérialisation ZIP ; `Sanitizer` (meta.xml purgé, annotations et tracked-changes retirées) |
 | `pkg/csv`          | `Stream` CSV/TSV (`docprocessor.StreamWalker`) : lecture et écriture au fil de l'eau par lots, séparateur/BOM/CRLF conservés, en-tête détecté (`LooksLikeHeader`) ; `Walker` historique (fichier chargé en entier) ; `Sanitizer` no-op (pas de surface cachée) |
 | `pkg/pdf`          | `Walker` PDF (lecture seule via pdfcpu) : extraction texte avec offsets, redact dans le flux de contenu ; `Sanitizer` (Info + XMP purgés, annotations/pièces jointes signalées) |
+| `pkg/xlsx`         | `Walker` XLSX : cellules ligne par ligne (chaînes partagées, en ligne, résultats texte des formules, nombres constants), réécriture des parties modifiées seulement ; `ReadOnlyText` (noms de feuilles, en-têtes et pieds de page, littéraux des formules, caches des graphiques et tableaux croisés) ; `Sanitizer` (docProps purgés, commentaires vidés, révisions et liens `mailto:` signalés) |
 | `pkg/corpus`       | Lecture CoNLL et WikiNER, normalisation BIO, conversion BIO↔BIOES                                            |
 | `pkg/tokenizer`    | `UnicodeTokenizer` — offsets byte-précis, options FR/ES (apostrophe) et EN (trait d'union)                   |
 | `pkg/lang`         | Profils linguistiques : stop-words, préfixes honorifiques, features spécifiques FR/EN/ES                     |

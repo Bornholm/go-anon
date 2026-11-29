@@ -13,7 +13,7 @@ Le cœur du pipeline NER (modèle CRF, features, tokenisation, anonymisation) es
 - Détection d'entités nommées (personnes, lieux, organisations) via un modèle CRF linéaire ;
 - Détection par expression régulière d'identifiants structurés (e-mail, IPv4/IPv6, IBAN, SIRET, SIREN, téléphone) et de secrets (JWT, clés OpenAI/AWS/GitHub/Slack/Stripe, Bearer) ;
 - Anonymisation configurable : remplacement par tag, caviardage, empreinte HMAC ou pseudonymes cohérents ;
-- Traitement de documents bureautiques : DOCX, ODT, CSV/TSV, PDF, avec sanitisation des surfaces cachées (métadonnées, commentaires, révisions) ;
+- Traitement de documents bureautiques : DOCX, ODT, XLSX, CSV/TSV, PDF, avec sanitisation des surfaces cachées (métadonnées, commentaires, révisions) ;
 - Détection automatique de la langue (fr/en/es) et téléchargement automatique des modèles pré-entraînés depuis GitHub Releases ;
 - Vérification de la sortie et mode fail-closed : aucune sortie produite si une entité ou un identifiant structuré y reste détectable ;
 - Mapping de ré-identification chiffré (AES-256-GCM), avec rétention et effacement cryptographique ;
