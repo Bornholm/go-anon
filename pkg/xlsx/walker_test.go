@@ -336,3 +336,124 @@ func TestNotAWorkbook(t *testing.T) {
 		t.Fatal("erreur attendue")
 	}
 }
+
+// Une chaîne partagée citée par un en-tête de tableau et par une cellule de
+// données : la cellule est rendue et remplacée en chaîne en ligne, l'en-tête
+// et la chaîne partagée restent.
+func TestHeaderSharedString(t *testing.T) {
+	parts := fixture()
+	// La feuille 2 cite « Nom » (0), en-tête du tableau de la feuille 1.
+	parts["xl/worksheets/sheet2.xml"] = `<?xml version="1.0"?><worksheet ` + ns + `><sheetData>` +
+		`<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>0</v></c></row></sheetData></worksheet>`
+	w := open(t, writeFixture(t, parts))
+	var n int
+	if err := w.Walk(func(s docprocessor.Segment) error {
+		if s.Text == "Nom" {
+			n++
+			s.Replace("⟦X_1⟧")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("« Nom » rendu %d fois, want 2 (une par cellule de données)", n)
+	}
+	out := filepath.Join(t.TempDir(), "out.xlsx")
+	if err := w.SaveTo(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	if sst := readPart(t, out, "xl/sharedStrings.xml"); !strings.Contains(sst, "<si><t>Nom</t></si>") {
+		t.Errorf("la chaîne partagée de l'en-tête a changé : %s", sst)
+	}
+	if sheet2 := readPart(t, out, "xl/worksheets/sheet2.xml"); strings.Count(sheet2, `t="inlineStr"><is><t xml:space="preserve">⟦X_1⟧</t></is>`) != 2 {
+		t.Errorf("les cellules de données doivent devenir des chaînes en ligne : %s", sheet2)
+	}
+}
+
+// Fils de commentaires et personnes (Office 2016+) : vidés sans planter.
+func TestSanitizeThreadedComments(t *testing.T) {
+	parts := fixture()
+	parts["xl/threadedComments/threadedComment1.xml"] = `<?xml version="1.0"?><ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">` +
+		`<threadedComment ref="A2" id="{1}" personId="{P1}"><text>Voir avec @Luc Garnier</text>` +
+		`<mentions><mention mentionpersonId="{P2}" mentionId="{M}" startIndex="9" length="12"/></mentions></threadedComment></ThreadedComments>`
+	parts["xl/persons/person.xml"] = `<?xml version="1.0"?><personList xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">` +
+		`<person displayName="Claire Roux" id="{P1}" userId="claire.roux@example.org" providerId="AD"/></personList>`
+	w := open(t, writeFixture(t, parts))
+	report, err := w.Sanitize(docprocessor.DefaultSanitizePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.CommentsFound != 2 {
+		t.Errorf("commentaires : %d, want 2", report.CommentsFound)
+	}
+	out := filepath.Join(t.TempDir(), "out.xlsx")
+	if err := w.SaveTo(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	threaded := readPart(t, out, "xl/threadedComments/threadedComment1.xml")
+	persons := readPart(t, out, "xl/persons/person.xml")
+	for _, leak := range []string{"Luc", "Garnier", "mention"} {
+		if strings.Contains(threaded, leak) {
+			t.Errorf("fil non vidé (%q) : %s", leak, threaded)
+		}
+	}
+	for _, leak := range []string{"Claire", "claire.roux", "AD"} {
+		if strings.Contains(persons, leak) {
+			t.Errorf("personne non vidée (%q) : %s", leak, persons)
+		}
+	}
+}
+
+// Zones de texte, formes et titres de graphiques sont exposés en lecture seule.
+func TestReadOnlyDrawings(t *testing.T) {
+	parts := fixture()
+	parts["xl/drawings/drawing1.xml"] = `<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+		`<xdr:twoCellAnchor><xdr:sp><xdr:txBody><a:p><a:r><a:t>Suivi par Hugo Lambert</a:t></a:r></a:p></xdr:txBody></xdr:sp></xdr:twoCellAnchor></xdr:wsDr>`
+	parts["xl/charts/chart1.xml"] = `<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+		`<c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Ventes d'Inès Moreau</a:t></a:r></a:p></c:rich></c:tx></c:title></c:chart></c:chartSpace>`
+	w := open(t, writeFixture(t, parts))
+	var all []string
+	for _, r := range w.ReadOnlyText() {
+		all = append(all, r.Label+" = "+r.Text)
+	}
+	got := strings.Join(all, "\n")
+	for _, want := range []string{"dessin drawing1.xml (zones de texte et formes) = Suivi par Hugo Lambert", "graphique chart1.xml (titres et étiquettes) = Ventes d'Inès Moreau"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q absent des régions :\n%s", want, got)
+		}
+	}
+}
+
+// Le résultat texte d'une formule garde ses blancs ; l'archive n'a pas de data
+// descriptor.
+func TestFormulaResultWhitespaceAndZip(t *testing.T) {
+	w := open(t, writeFixture(t, fixture()))
+	w.Walk(func(s docprocessor.Segment) error {
+		if s.Text == "Sophie Blanc" {
+			s.Replace("  ⟦PER_1⟧ \r\n")
+		}
+		return nil
+	})
+	out := filepath.Join(t.TempDir(), "out.xlsx")
+	if err := w.SaveTo(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, s := range texts(t, open(t, out)) {
+		found = found || s == "  ⟦PER_1⟧ \r\n"
+	}
+	if !found {
+		t.Errorf("blancs perdus : %q", texts(t, open(t, out)))
+	}
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Flags&0x8 != 0 {
+			t.Errorf("%s : data descriptor", f.Name)
+		}
+	}
+}

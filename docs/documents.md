@@ -37,7 +37,9 @@ cellules ligne par ligne : le modèle lit les valeurs d'une ligne à la suite.
   texte, et la formule reste : un tableur qui recalcule repart des cellules
   anonymisées.
 - Les cellules d'en-tête d'un tableau (Ctrl+L) ne sont pas réécrites : Excel
-  exige qu'elles restent égales au nom de colonne déclaré dans le tableau.
+  exige qu'elles restent égales au nom de colonne déclaré dans le tableau. Une
+  cellule de données qui cite la même chaîne partagée est rendue à part, et
+  remplacée en chaîne en ligne.
 
 `Walk` rend chaque texte seul. `Walker.Rows` donne en plus, en lecture seule,
 les lignes de chaque feuille, chaque texte à l'index de sa colonne : un appelant
@@ -49,7 +51,8 @@ Ce que le walker ne réécrit pas sans casser le classeur est exposé en lecture
 seule (`ReadOnlyText`), contrôlé par le pipeline et signalé dans
 `Report.RegionLeaks` : noms des feuilles, noms définis, en-têtes et pieds de
 page, chaînes littérales des formules (cellules, validation des données, mise
-en forme conditionnelle), noms de colonnes des tableaux, valeurs en cache des
+en forme conditionnelle), noms de colonnes des tableaux, zones de texte et
+formes des dessins, titres et étiquettes des graphiques, valeurs en cache des
 graphiques, des tableaux croisés et des liaisons externes.
 
 ## Fichiers volumineux : traitement au fil de l'eau

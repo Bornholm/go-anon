@@ -79,9 +79,17 @@ func (w *Walker) Sanitize(policy docprocessor.SanitizePolicy) (docprocessor.Sani
 			comments += len(t.findAll("threadedComment"))
 			commentParts = append(commentParts, p)
 		case "personList":
+			if _, err := w.tree(p.name); err != nil {
+				return report, err
+			}
 			commentParts = append(commentParts, p)
-		case "revisions":
-			revisions++
+		case "revisions", "headers":
+			// Journal (xl/revisions/revisionLog*.xml) ou en-têtes
+			// (xl/revisions/revisionHeaders.xml) d'un classeur partagé : une
+			// unité par partie, pas par révision.
+			if strings.HasPrefix(p.name, "xl/revisions/") {
+				revisions++
+			}
 		}
 	}
 
@@ -141,6 +149,9 @@ func blankComments(p *part) {
 // removeAll retire de l'arbre les éléments de nom local donné. Une mention
 // désigne une personne et une position dans un texte désormais vide.
 func removeAll(n *node, local string) {
+	if n == nil {
+		return
+	}
 	kept := n.children[:0]
 	for _, c := range n.children {
 		if c.is(local) {

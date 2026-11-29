@@ -15,8 +15,10 @@ package xlsx
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"context"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path"
@@ -192,8 +194,13 @@ func (w *Walker) loadTables(sh *sheet) error {
 // rendue qu'une fois, à sa première cellule : la réécrire change toutes les
 // cellules qui la citent. Les chaînes partagées qu'aucune cellule ne cite
 // viennent en dernier : invisibles dans Excel, elles restent dans le fichier.
+//
+// Une chaîne partagée citée par un en-tête de tableau ne se réécrit pas : elle
+// changerait l'en-tête. Chaque cellule de données qui la cite est rendue à
+// part, et remplacée en chaîne en ligne, sans toucher à la chaîne partagée.
 func (w *Walker) Walk(fn func(docprocessor.Segment) error) error {
 	seen := make([]bool, len(w.sis))
+	header := w.headerStrings()
 	for _, sh := range w.sheets {
 		data := sh.part.tree.root().child("sheetData")
 		if data == nil {
@@ -202,21 +209,16 @@ func (w *Walker) Walk(fn func(docprocessor.Segment) error) error {
 		for _, row := range data.elements("row") {
 			for _, c := range row.elements("c") {
 				if ref, ok := parseRef(c.attr("r")); ok && sh.header[ref] {
-					// Sa chaîne partagée n'est pas une orpheline : la
-					// réécrire ailleurs changerait l'en-tête.
-					if i, ok := w.sharedIndex(c); ok {
-						seen[i] = true
-					}
 					continue
 				}
-				if err := w.walkCell(sh, c, seen, fn); err != nil {
+				if err := w.walkCell(sh, c, seen, header, fn); err != nil {
 					return err
 				}
 			}
 		}
 	}
 	for i, si := range w.sis {
-		if !seen[i] {
+		if !seen[i] && !header[i] {
 			if err := w.yieldRich(si, w.shared, fn); err != nil {
 				return err
 			}
@@ -225,12 +227,42 @@ func (w *Walker) Walk(fn func(docprocessor.Segment) error) error {
 	return nil
 }
 
-func (w *Walker) walkCell(sh *sheet, c *node, seen []bool, fn func(docprocessor.Segment) error) error {
+// headerStrings marque les chaînes partagées citées par une cellule d'en-tête
+// de tableau.
+func (w *Walker) headerStrings() []bool {
+	header := make([]bool, len(w.sis))
+	for _, sh := range w.sheets {
+		if len(sh.header) == 0 {
+			continue
+		}
+		for _, row := range sh.part.tree.root().child("sheetData").elements("row") {
+			for _, c := range row.elements("c") {
+				if ref, ok := parseRef(c.attr("r")); ok && sh.header[ref] {
+					if i, ok := w.sharedIndex(c); ok {
+						header[i] = true
+					}
+				}
+			}
+		}
+	}
+	return header
+}
+
+func (w *Walker) walkCell(sh *sheet, c *node, seen, header []bool, fn func(docprocessor.Segment) error) error {
 	v := c.child("v")
 	switch c.attr("t") {
 	case "s":
 		i, ok := w.sharedIndex(c)
-		if !ok || seen[i] {
+		if !ok {
+			return nil
+		}
+		if header[i] {
+			return yield(fn, richText(w.sis[i]), func(text string) {
+				toInlineString(c, text)
+				sh.part.dirty = true
+			})
+		}
+		if seen[i] {
 			return nil
 		}
 		seen[i] = true
@@ -245,9 +277,9 @@ func (w *Walker) walkCell(sh *sheet, c *node, seen []bool, fn func(docprocessor.
 		if v == nil {
 			return nil
 		}
+		// <v> ne prend pas xml:space : les blancs de bord y sont gardés.
 		return yield(fn, v.textContent(), func(text string) {
-			v.setText(text)
-			v.removeAttr("space")
+			v.children = []*node{{kind: kindText, text: text}}
 			sh.part.dirty = true
 		})
 	case "", "n":
@@ -444,18 +476,48 @@ func (w *Walker) SaveTo(ctx context.Context, outputPath string) error {
 				return fmt.Errorf("sérialisation %s : %w", p.name, err)
 			}
 		}
-		fw, err := zw.CreateHeader(&zip.FileHeader{Name: p.name, Method: p.method})
-		if err != nil {
-			return err
-		}
-		if _, err := fw.Write(data); err != nil {
-			return err
+		if err := writeEntry(zw, p.name, p.method, data); err != nil {
+			return fmt.Errorf("écriture %s : %w", p.name, err)
 		}
 	}
 	if err := zw.Close(); err != nil {
 		return err
 	}
 	return os.WriteFile(outputPath, buf.Bytes(), 0o600)
+}
+
+// writeEntry écrit une entrée avec son CRC et ses tailles dans l'en-tête
+// local, sans data descriptor, que des lecteurs stricts refusent (cf. le
+// walker ODT). Une méthode autre que Store est écrite en Deflate.
+func writeEntry(zw *zip.Writer, name string, method uint16, data []byte) error {
+	payload := data
+	if method != zip.Store {
+		method = zip.Deflate
+		var buf bytes.Buffer
+		fw, err := flate.NewWriter(&buf, flate.DefaultCompression)
+		if err != nil {
+			return err
+		}
+		if _, err := fw.Write(data); err != nil {
+			return err
+		}
+		if err := fw.Close(); err != nil {
+			return err
+		}
+		payload = buf.Bytes()
+	}
+	fw, err := zw.CreateRaw(&zip.FileHeader{
+		Name:               name,
+		Method:             method,
+		CompressedSize64:   uint64(len(payload)),
+		UncompressedSize64: uint64(len(data)),
+		CRC32:              crc32.ChecksumIEEE(data),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fw.Write(payload)
+	return err
 }
 
 // --- parties et relations ---
@@ -631,6 +693,9 @@ func (w *Walker) ReadOnlyText() []docprocessor.ReadOnlyRegion {
 		switch rootLocalName(p.data) {
 		case "chartSpace":
 			add("graphique "+path.Base(p.name)+" (valeurs en cache)", cachedStrings(p, "strCache"))
+			add("graphique "+path.Base(p.name)+" (titres et étiquettes)", textRuns(p))
+		case "wsDr":
+			add("dessin "+path.Base(p.name)+" (zones de texte et formes)", textRuns(p))
 		case "pivotCacheDefinition", "pivotCacheRecords":
 			add("tableau croisé "+path.Base(p.name)+" (valeurs en cache)", pivotStrings(p))
 		case "externalLink":
@@ -651,6 +716,20 @@ func cachedStrings(p *part, container string) []string {
 		for _, v := range c.findAll("v") {
 			out = append(out, v.textContent())
 		}
+	}
+	return out
+}
+
+// textRuns relève le texte des runs DrawingML (<a:t>) d'une partie : zones
+// de texte, formes, titres et étiquettes de graphiques.
+func textRuns(p *part) []string {
+	t, err := parseXML(p.data)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range t.findAll("t") {
+		out = append(out, r.textContent())
 	}
 	return out
 }
