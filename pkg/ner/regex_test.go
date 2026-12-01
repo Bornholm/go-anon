@@ -1,6 +1,7 @@
 package ner
 
 import (
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -57,7 +58,9 @@ func TestRegexEntityFilter_NoOverlapWithNER(t *testing.T) {
 	}
 }
 
-func TestRegexEntityFilter_PartialOverlapIgnored(t *testing.T) {
+// Un match que le modèle ne couvre qu'en partie est retenu en entier : le
+// modèle qui masque « abc@def » laissait « .com » lisible.
+func TestRegexEntityFilter_PartialOverlapTakesTheMatch(t *testing.T) {
 	text := "abc@def.com"
 	// NER couvre "abc@def" (bytes 0-7)
 	nerEntity := entityWithSpan("abc@def", TypePER, 0, 7, 0.9)
@@ -65,8 +68,62 @@ func TestRegexEntityFilter_PartialOverlapIgnored(t *testing.T) {
 		{Re: regexp.MustCompile(`\S+@\S+`), EntityType: TypeEMAIL},
 	})
 	got := f(text, []Entity{nerEntity})
-	if len(got) != 1 || got[0].Type != TypePER {
-		t.Errorf("chevauchement partiel doit être ignoré : %+v", got)
+	if len(got) != 1 || got[0].Type != TypeEMAIL || got[0].Text != text {
+		t.Errorf("le match doit remplacer l'entité qu'il contient : %+v", got)
+	}
+}
+
+// Une entité qui déborde du match garde ce qui en dépasse, avec son type, et
+// ne chevauche plus le match.
+func TestRegexEntityFilter_OverlappingEntityCedes(t *testing.T) {
+	tests := []struct {
+		name       string
+		text       string
+		start, end int // l'entité du modèle
+		want       []Entity
+	}{
+		{"déborde à gauche", "Dupont 06 12 34 56 78", 0, 9, []Entity{
+			{Text: "Dupont", Type: TypePER, Start: 0, End: 6, Confidence: 0.9},
+			{Text: "06 12 34 56 78", Type: TypePHONE, Start: 7, End: 21, Confidence: 1},
+		}},
+		{"déborde à droite", "06 12 34 56 78 Dupont", 12, 21, []Entity{
+			{Text: "06 12 34 56 78", Type: TypePHONE, Start: 0, End: 14, Confidence: 1},
+			{Text: "Dupont", Type: TypePER, Start: 15, End: 21, Confidence: 0.9},
+		}},
+		{"un groupe de chiffres seulement", "SIRET : 321 456 782 00002", 8, 11, []Entity{
+			{Text: "321 456 782 00002", Type: TypeSIRET, Start: 8, End: 25, Confidence: 1},
+		}},
+		{"déjà couvert en entier", "Tel. 06 12 34 56 78 le matin", 0, 28, []Entity{
+			{Text: "Tel. 06 12 34 56 78 le matin", Type: TypePER, Start: 0, End: 28, Confidence: 0.9},
+		}},
+	}
+	f := RegexEntityFilter(BuiltinRegexPatterns)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := []Entity{entityWithSpan(tt.text[tt.start:tt.end], TypePER, tt.start, tt.end, 0.9)}
+			got := f(tt.text, in)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+			if in[0].Start != tt.start || in[0].End != tt.end {
+				t.Errorf("l'entité reçue a été modifiée : %+v", in[0])
+			}
+			for i := 1; i < len(got); i++ {
+				if got[i].Start < got[i-1].End {
+					t.Errorf("entités qui se chevauchent : %+v", got)
+				}
+			}
+		})
+	}
+}
+
+// Deux filtres à la suite : le mot de passe d'une URL l'emporte sur l'adresse
+// électronique que le premier filtre a cru y voir.
+func TestRegexEntityFilter_SecretOverEarlierFilter(t *testing.T) {
+	text := "postgres://app:whywf_e#IB*bmPSNL9k@db.interne:5432/dossiers"
+	got := RegexEntityFilter(SecretPatterns())(text, RegexEntityFilter(BuiltinRegexPatterns)(text, nil))
+	if secret := found(got, TypeSecret); secret != "whywf_e#IB*bmPSNL9k" {
+		t.Errorf("mot de passe = %q, want le mot de passe entier (%+v)", secret, got)
 	}
 }
 

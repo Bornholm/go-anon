@@ -59,21 +59,34 @@ func shorten(text string, start, end int, validate func(string) bool) int {
 }
 
 // RegexEntityFilter retourne un EntityFilter qui injecte des entités détectées
-// par expressions régulières. Les spans déjà couverts par des entités existantes
-// ne sont jamais écrasés (NER prime sur regex, premier pattern regex gagne).
-// Le texte original est fourni par le filtre.
+// par expressions régulières. Le texte original est fourni par le filtre.
+//
+// Entre deux patterns, le premier gagne : un span retenu n'est plus disputé.
+//
+// Face aux entités déjà présentes (celles du modèle, ou d'un filtre
+// précédent), un match qu'elles couvrent en entier est écarté : il est déjà
+// masqué, sous leur type. Un match qu'elles ne couvrent qu'en partie est
+// retenu en entier, et ces entités lui cèdent ce qu'elles avaient en commun :
+// celles qu'il contient disparaissent, celles qui débordent sont raccourcies.
+// Un modèle qui ne masque qu'un groupe de chiffres d'un SIRET, ou le prénom
+// d'une adresse électronique, laissait sinon le reste lisible, l'expression
+// qui l'aurait masqué étant écartée pour chevauchement.
 func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 	return func(text string, entities []Entity) []Entity {
 		if len(patterns) == 0 || text == "" {
 			return entities
 		}
 
-		covered := make([]bool, len(text))
+		// existing : ce que couvrent les entités reçues ; claimed : ce que
+		// les patterns de ce filtre ont déjà retenu.
+		existing := make([]bool, len(text))
 		for _, e := range entities {
-			for i := e.Start; i < e.End && i < len(covered); i++ {
-				covered[i] = true
+			for i := max(e.Start, 0); i < e.End && i < len(existing); i++ {
+				existing[i] = true
 			}
 		}
+		claimed := make([]bool, len(text))
+		ceded := false // une entité reçue a dû céder une partie de son span
 
 		var newEntities []Entity
 		for _, p := range patterns {
@@ -88,14 +101,7 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 				} else {
 					start, end = m[0], m[1]
 				}
-				overlaps := false
-				for i := start; i < end && i < len(covered); i++ {
-					if covered[i] {
-						overlaps = true
-						break
-					}
-				}
-				if overlaps {
+				if anyMarked(claimed, start, end) {
 					continue
 				}
 				// La validation intervient après la sélection du span et avant
@@ -110,8 +116,12 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 				if p.Accept != nil && !p.Accept(text, start, end) {
 					continue
 				}
-				for i := start; i < end && i < len(covered); i++ {
-					covered[i] = true
+				if allMarked(existing, start, end) {
+					continue
+				}
+				ceded = ceded || anyMarked(existing, start, end)
+				for i := start; i < end && i < len(claimed); i++ {
+					claimed[i] = true
 				}
 				newEntities = append(newEntities, Entity{
 					Text:       text[start:end],
@@ -126,12 +136,70 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 		if len(newEntities) == 0 {
 			return entities
 		}
-		result := append(entities, newEntities...)
+		result := make([]Entity, 0, len(entities)+len(newEntities))
+		if ceded {
+			for _, e := range entities {
+				result = append(result, cede(text, e, claimed)...)
+			}
+		} else {
+			result = append(result, entities...)
+		}
+		result = append(result, newEntities...)
 		sort.Slice(result, func(i, j int) bool {
 			return result[i].Start < result[j].Start
 		})
 		return result
 	}
+}
+
+// anyMarked dit si un octet au moins de [start, end) est marqué.
+func anyMarked(marks []bool, start, end int) bool {
+	for i := max(start, 0); i < end && i < len(marks); i++ {
+		if marks[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// allMarked dit si tous les octets de [start, end) sont marqués.
+func allMarked(marks []bool, start, end int) bool {
+	for i := max(start, 0); i < end && i < len(marks); i++ {
+		if !marks[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// cede retourne ce qui reste d'une entité une fois retirés les octets retenus
+// par les patterns : rien si elle y est tout entière, sinon ses morceaux,
+// espaces de bord ôtés, avec son type et sa confiance.
+func cede(text string, e Entity, claimed []bool) []Entity {
+	if e.Start < 0 || e.End > len(text) || !anyMarked(claimed, e.Start, e.End) {
+		return []Entity{e}
+	}
+	var parts []Entity
+	for i := e.Start; i < e.End; {
+		if claimed[i] {
+			i++
+			continue
+		}
+		j := i
+		for j < e.End && !claimed[j] {
+			j++
+		}
+		piece := text[i:j]
+		left := len(piece) - len(strings.TrimLeftFunc(piece, unicode.IsSpace))
+		piece = strings.TrimFunc(piece, unicode.IsSpace)
+		if piece != "" {
+			part := e
+			part.Start, part.End, part.Text = i+left, i+left+len(piece), piece
+			parts = append(parts, part)
+		}
+		i = j
+	}
+	return parts
 }
 
 // WithRegexPatterns ajoute une passe de détection par expressions régulières
