@@ -61,31 +61,38 @@ func shorten(text string, start, end int, validate func(string) bool) int {
 // RegexEntityFilter retourne un EntityFilter qui injecte des entités détectées
 // par expressions régulières. Le texte original est fourni par le filtre.
 //
-// Entre deux patterns, le premier gagne : un span retenu n'est plus disputé.
+// Entre deux patterns, le premier gagne : un span qu'il a reconnu n'est plus
+// disputé, qu'il ait été retenu ou écarté parce que déjà masqué.
 //
 // Face aux entités déjà présentes (celles du modèle, ou d'un filtre
 // précédent), un match qu'elles couvrent en entier est écarté : il est déjà
-// masqué, sous leur type. Un match qu'elles ne couvrent qu'en partie est
-// retenu en entier, et ces entités lui cèdent ce qu'elles avaient en commun :
-// celles qu'il contient disparaissent, celles qui débordent sont raccourcies.
-// Un modèle qui ne masque qu'un groupe de chiffres d'un SIRET, ou le prénom
-// d'une adresse électronique, laissait sinon le reste lisible, l'expression
-// qui l'aurait masqué étant écartée pour chevauchement.
+// masqué, sous leur type. Cela vaut pour un secret : couvert en entier par
+// une entité d'un autre type, il garde ce type, et sa valeur entre dans la
+// table de correspondance comme celle de toute entité de ce type.
+//
+// Un match qu'elles ne couvrent qu'en partie est retenu en entier, et ces
+// entités lui cèdent ce qu'elles avaient en commun : celles qu'il contient
+// disparaissent, celles qui débordent sont raccourcies, et celle qu'il coupe
+// en deux donne deux entités de même type, donc deux jetons. Un modèle qui ne
+// masque qu'un groupe de chiffres d'un SIRET, ou le prénom d'une adresse
+// électronique, laissait sinon le reste lisible, l'expression qui l'aurait
+// masqué étant écartée pour chevauchement.
+//
+// Les entités du résultat ne se chevauchent pas, pour autant que celles
+// reçues ne se chevauchaient pas. Une entité reçue qui dépasse du texte est
+// lue comme s'arrêtant à ses bornes.
 func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 	return func(text string, entities []Entity) []Entity {
 		if len(patterns) == 0 || text == "" {
 			return entities
 		}
 
-		// existing : ce que couvrent les entités reçues ; claimed : ce que
-		// les patterns de ce filtre ont déjà retenu.
-		existing := make([]bool, len(text))
+		marks := make([]byte, len(text))
 		for _, e := range entities {
-			for i := max(e.Start, 0); i < e.End && i < len(existing); i++ {
-				existing[i] = true
+			for i := max(e.Start, 0); i < e.End && i < len(marks); i++ {
+				marks[i] |= markExisting
 			}
 		}
-		claimed := make([]bool, len(text))
 		ceded := false // une entité reçue a dû céder une partie de son span
 
 		var newEntities []Entity
@@ -101,7 +108,7 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 				} else {
 					start, end = m[0], m[1]
 				}
-				if anyMarked(claimed, start, end) {
+				if anyMarked(marks, markTaken, start, end) {
 					continue
 				}
 				// La validation intervient après la sélection du span et avant
@@ -116,13 +123,15 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 				if p.Accept != nil && !p.Accept(text, start, end) {
 					continue
 				}
-				if allMarked(existing, start, end) {
+				// Déjà masqué en entier : le match n'ajoute rien, mais il
+				// garde sa zone. Un pattern suivant, plus large, la prendrait
+				// sinon sous son propre type.
+				if allMarked(marks, markExisting, start, end) {
+					mark(marks, markTaken, start, end)
 					continue
 				}
-				ceded = ceded || anyMarked(existing, start, end)
-				for i := start; i < end && i < len(claimed); i++ {
-					claimed[i] = true
-				}
+				ceded = ceded || anyMarked(marks, markExisting, start, end)
+				mark(marks, markTaken|markClaimed, start, end)
 				newEntities = append(newEntities, Entity{
 					Text:       text[start:end],
 					Type:       p.EntityType,
@@ -139,7 +148,7 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 		result := make([]Entity, 0, len(entities)+len(newEntities))
 		if ceded {
 			for _, e := range entities {
-				result = append(result, cede(text, e, claimed)...)
+				result = append(result, cede(text, e, marks)...)
 			}
 		} else {
 			result = append(result, entities...)
@@ -152,20 +161,33 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 	}
 }
 
-// anyMarked dit si un octet au moins de [start, end) est marqué.
-func anyMarked(marks []bool, start, end int) bool {
+// Ce que le filtre note de chaque octet du texte.
+const (
+	markExisting byte = 1 << iota // couvert par une entité reçue
+	markTaken                     // reconnu par un pattern, retenu ou non
+	markClaimed                   // retenu par un pattern : une entité du filtre
+)
+
+func mark(marks []byte, flag byte, start, end int) {
 	for i := max(start, 0); i < end && i < len(marks); i++ {
-		if marks[i] {
+		marks[i] |= flag
+	}
+}
+
+// anyMarked dit si un octet au moins de [start, end) porte flag.
+func anyMarked(marks []byte, flag byte, start, end int) bool {
+	for i := max(start, 0); i < end && i < len(marks); i++ {
+		if marks[i]&flag != 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// allMarked dit si tous les octets de [start, end) sont marqués.
-func allMarked(marks []bool, start, end int) bool {
+// allMarked dit si tous les octets de [start, end) portent flag.
+func allMarked(marks []byte, flag byte, start, end int) bool {
 	for i := max(start, 0); i < end && i < len(marks); i++ {
-		if !marks[i] {
+		if marks[i]&flag == 0 {
 			return false
 		}
 	}
@@ -174,19 +196,22 @@ func allMarked(marks []bool, start, end int) bool {
 
 // cede retourne ce qui reste d'une entité une fois retirés les octets retenus
 // par les patterns : rien si elle y est tout entière, sinon ses morceaux,
-// espaces de bord ôtés, avec son type et sa confiance.
-func cede(text string, e Entity, claimed []bool) []Entity {
-	if e.Start < 0 || e.End > len(text) || !anyMarked(claimed, e.Start, e.End) {
+// espaces de bord ôtés, avec son type et sa confiance. Une entité qui ne cède
+// rien revient telle quelle ; une qui dépasse du texte est d'abord ramenée à
+// ses bornes.
+func cede(text string, e Entity, marks []byte) []Entity {
+	start, end := max(e.Start, 0), min(e.End, len(text))
+	if !anyMarked(marks, markClaimed, start, end) {
 		return []Entity{e}
 	}
 	var parts []Entity
-	for i := e.Start; i < e.End; {
-		if claimed[i] {
+	for i := start; i < end; {
+		if marks[i]&markClaimed != 0 {
 			i++
 			continue
 		}
 		j := i
-		for j < e.End && !claimed[j] {
+		for j < end && marks[j]&markClaimed == 0 {
 			j++
 		}
 		piece := text[i:j]

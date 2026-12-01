@@ -117,6 +117,50 @@ func TestRegexEntityFilter_OverlappingEntityCedes(t *testing.T) {
 	}
 }
 
+// Un match écarté parce que déjà masqué garde sa zone : un pattern suivant,
+// plus large, ne la reprend pas sous son type.
+func TestRegexEntityFilter_CoveredMatchKeepsItsSpan(t *testing.T) {
+	text := "ref 123456 fin"
+	in := []Entity{entityWithSpan("123456", TypePER, 4, 10, 0.9)}
+	f := RegexEntityFilter([]RegexPattern{
+		{Re: regexp.MustCompile(`\d{6}`), EntityType: TypeSIREN},
+		{Re: regexp.MustCompile(`ref \d{6}`), EntityType: TypeMISC},
+	})
+	got := f(text, in)
+	if !reflect.DeepEqual(got, in) {
+		t.Errorf("got %+v, want %+v", got, in)
+	}
+}
+
+// Une entité reçue qui dépasse du texte cède comme si elle s'arrêtait à ses
+// bornes : le résultat ne se chevauche pas.
+func TestRegexEntityFilter_OutOfBoundsEntityCedes(t *testing.T) {
+	tests := []struct {
+		name       string
+		text       string
+		start, end int
+		want       []Entity
+	}{
+		{"fin après le texte", "06 12 34 56 78 Dupont", 12, 40, []Entity{
+			{Text: "06 12 34 56 78", Type: TypePHONE, Start: 0, End: 14, Confidence: 1},
+			{Text: "Dupont", Type: TypePER, Start: 15, End: 21, Confidence: 0.9},
+		}},
+		{"début avant le texte", "Dupont 06 12 34 56 78", -3, 9, []Entity{
+			{Text: "Dupont", Type: TypePER, Start: 0, End: 6, Confidence: 0.9},
+			{Text: "06 12 34 56 78", Type: TypePHONE, Start: 7, End: 21, Confidence: 1},
+		}},
+	}
+	f := RegexEntityFilter(BuiltinRegexPatterns)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := f(tt.text, []Entity{entityWithSpan("x", TypePER, tt.start, tt.end, 0.9)})
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 // Deux filtres à la suite : le mot de passe d'une URL l'emporte sur l'adresse
 // électronique que le premier filtre a cru y voir.
 func TestRegexEntityFilter_SecretOverEarlierFilter(t *testing.T) {
