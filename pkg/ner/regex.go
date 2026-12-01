@@ -3,6 +3,8 @@ package ner
 import (
 	"regexp"
 	"sort"
+	"strings"
+	"unicode"
 )
 
 // RegexPattern associe une expression régulière compilée à un type d'entité.
@@ -17,12 +19,43 @@ import (
 // de contrôle (cf. pkg/checksum), dont la seule forme est très peu
 // discriminante : une regex IBAN capture aussi les numéros de TVA
 // intracommunautaire, une regex SIREN toute suite de neuf chiffres.
+//
+// Quand Validate écarte un span qui contient des espaces, le filtre le
+// réessaie raccourci, en retirant un à un ses derniers groupes : une regex
+// d'IBAN, dont la longueur dépend du pays, prend aussi le mot court qui suit
+// (« BE68 5390 0754 7034 2024 »), et la clé n'est juste que sans lui.
+//
+// Accept, si non nil, reçoit le texte entier et les bornes du span retenu,
+// pour juger ce qui l'entoure : le moteur d'expressions de Go n'a pas
+// d'assertion avant ou arrière. Un retour false écarte le match, comme
+// Validate. Sert à refuser quatre nombres pris au milieu d'une suite plus
+// longue (« 06.12.34.56 » dans un téléphone, le début d'un OID).
 type RegexPattern struct {
 	Re         *regexp.Regexp
 	EntityType EntityType
 	Confidence float64
 	Submatch   int
 	Validate   func(string) bool
+	Accept     func(text string, start, end int) bool
+}
+
+// shorten retire un à un les derniers groupes d'un span, séparés par des
+// espaces, jusqu'à ce que validate l'accepte. Il retourne la nouvelle fin du
+// span, ou -1 si aucun préfixe ne convient.
+func shorten(text string, start, end int, validate func(string) bool) int {
+	for {
+		cut := strings.LastIndexFunc(text[start:end], unicode.IsSpace)
+		if cut <= 0 {
+			return -1
+		}
+		end = start + len(strings.TrimRightFunc(text[start:start+cut], unicode.IsSpace))
+		if end <= start {
+			return -1
+		}
+		if validate(text[start:end]) {
+			return end
+		}
+	}
 }
 
 // RegexEntityFilter retourne un EntityFilter qui injecte des entités détectées
@@ -70,6 +103,11 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 				// patterns suivants (un numéro de TVA écarté par la clé IBAN
 				// reste candidat pour un pattern moins spécifique).
 				if p.Validate != nil && !p.Validate(text[start:end]) {
+					if end = shorten(text, start, end, p.Validate); end < 0 {
+						continue
+					}
+				}
+				if p.Accept != nil && !p.Accept(text, start, end) {
 					continue
 				}
 				for i := start; i < end && i < len(covered); i++ {
@@ -105,8 +143,9 @@ func WithRegexPatterns(patterns ...RegexPattern) RecognizerOption {
 	}
 }
 
-// WithBuiltinRegexPatterns active les patterns intégrés pour les types courants :
-// EMAIL, IPV4, IPV6, IBAN, SIRET, SIREN, PHONE.
+// WithBuiltinRegexPatterns active les patterns intégrés (BuiltinRegexPatterns) :
+// EMAIL, IPV4, IPV6, IBAN, VAT, NIR, CARD, SIRET, SIREN, PHONE, LICENSE_PLATE,
+// et les identifiants à libellé BIRTHDATE, HEALTH_ID, ID_DOCUMENT, CASE_NUMBER.
 func WithBuiltinRegexPatterns() RecognizerOption {
 	return WithRegexPatterns(BuiltinRegexPatterns...)
 }

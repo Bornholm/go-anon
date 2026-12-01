@@ -163,7 +163,7 @@ Points de configuration importants (cf. `pkg/ner` et `goanon.go`) :
 | `pkg/lang`         | Profils linguistiques : stop-words, préfixes honorifiques, features spécifiques FR/EN/ES                     |
 | `pkg/langdetect`   | Interface `Detector` de détection automatique de langue ; implémentation `WhatlangDetector` (whatlanggo)      |
 | `pkg/synth`        | Générateur de corpus synthétique : `gazetteer` (TSV pondéré), `template` (parser dédié + AST), `render` (segments annotés, offsets dérivés), `value` (générateurs PER/ORG/ADDR et valeurs de contexte), `generate` (parcours d'AST, bruit, projection BIO, manifest) |
-| `pkg/checksum`     | Clés de contrôle des identifiants : Luhn (SIREN/SIRET, exception La Poste), mod-97-10 (IBAN), clé NIR. Branché sur `ner.RegexPattern.Validate` |
+| `pkg/checksum`     | Clés de contrôle des identifiants : Luhn (SIREN/SIRET, exception La Poste, carte bancaire), mod-97-10 (IBAN), clé NIR, clé du numéro de TVA français. Branché sur `ner.RegexPattern.Validate` |
 | `pkg/modelstore`   | Téléchargement automatique, cache, vérification SHA-256 **et signature Ed25519/minisign du manifeste** (authenticité de la source, clé embarquée dans `keys.go`), découverte des modèles depuis GitHub Releases ; code de langue borné `^[a-z]{2}$` (anti-traversée) |
 
 ## Modèles pré-entraînés

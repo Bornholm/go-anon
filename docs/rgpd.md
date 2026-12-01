@@ -30,7 +30,7 @@ non une anonymisation au sens du **[considérant 26](https://eur-lex.europa.eu/l
 | Surface                                     | Mécanisme                                                                                      | Chantier |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------- |
 | Personnes, lieux, organisations             | NER (CRF linéaire) + passes de complétion                                                      | S9       |
-| Identifiants structurés                     | Regex : e-mail, IPv4/IPv6, IBAN, SIRET/SIREN, téléphone                                        | —        |
+| Identifiants structurés                     | Regex, cf. [`anonymisation.md`](anonymisation.md#identifiants-structurés)                      | —        |
 | Secrets                                     | Regex (JWT, clés OpenAI/AWS/GitHub/Slack/Stripe, Bearer), **jamais conservés dans le mapping** | S1       |
 | Formes de surface résiduelles               | Passe de vérification finale, mode fail-closed                                                 | S4       |
 | Métadonnées & contenus cachés des documents | `Sanitizer` par format (cf. § 4)                                                               | S6       |

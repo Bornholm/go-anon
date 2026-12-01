@@ -155,3 +155,54 @@ func TestLuhn(t *testing.T) {
 		}
 	}
 }
+
+func TestCard(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{"seize chiffres", "4970123456789013", true},
+		{"groupes de quatre", "5132 9876 5432 1098", true},
+		{"tirets", "4970-1234-5678-9013", true},
+		{"American Express", "3782 822463 10005", true},
+		{"dernier chiffre altéré", "4970123456789014", false},
+		{"préfixe hors carte, clé juste", "9970123456789018", false},
+		{"quinze chiffres hors American Express", "497012345678901", false},
+		{"trop court", "49701234567890", false},
+		{"non numérique", "4970123456789O13", false},
+		{"vide", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Card(tt.input); got != tt.want {
+				t.Errorf("Card(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestVATFR(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{"d'un bloc", "FR44321456782", true},
+		{"espacé", "FR 15 407 123 454", true},
+		{"clé alphanumérique, SIREN valide", "FR1A321456782", true},
+		{"clé fausse", "FR45321456782", false},
+		{"SIREN à clé fausse", "FR44321456783", false},
+		{"clé avec une lettre exclue", "FR1O321456782", false},
+		{"autre pays", "DE44321456782", false},
+		{"trop court", "FR4432145678", false},
+		{"vide", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := VATFR(tt.input); got != tt.want {
+				t.Errorf("VATFR(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
