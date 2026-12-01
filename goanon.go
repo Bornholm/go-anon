@@ -55,6 +55,15 @@ const (
 	TypeSIREN = ner.TypeSIREN
 	TypePHONE = ner.TypePHONE
 
+	TypeNIR          = ner.TypeNIR
+	TypeCARD         = ner.TypeCARD
+	TypeVAT          = ner.TypeVAT
+	TypeLicensePlate = ner.TypeLicensePlate
+	TypeBirthDate    = ner.TypeBirthDate
+	TypeHealthID     = ner.TypeHealthID
+	TypeIDDocument   = ner.TypeIDDocument
+	TypeCaseNumber   = ner.TypeCaseNumber
+
 	TypeAPIKey = ner.TypeAPIKey
 	TypeJWT    = ner.TypeJWT
 	TypeSecret = ner.TypeSecret
@@ -237,6 +246,7 @@ var RegexEntityFilter = ner.RegexEntityFilter
 var WithRegexPatterns = ner.WithRegexPatterns
 var WithBuiltinRegexPatterns = ner.WithBuiltinRegexPatterns
 var BuiltinRegexPatterns = ner.BuiltinRegexPatterns
+var LabeledPatterns = ner.LabeledPatterns
 var WithBuiltinSecretPatterns = ner.WithBuiltinSecretPatterns
 var SecretPatterns = ner.SecretPatterns
 

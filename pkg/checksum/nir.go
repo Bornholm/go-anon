@@ -1,6 +1,9 @@
 package checksum
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // NIR vérifie un numéro de sécurité sociale français (NIR) : 13 caractères
 // d'identification suivis d'une clé de contrôle à 2 chiffres.
@@ -61,7 +64,7 @@ func normalizeNIR(s string) (string, bool) {
 			b.WriteRune('A')
 		case r == 'b':
 			b.WriteRune('B')
-		case r == ' ', r == '.', r == '-', r == ' ':
+		case unicode.IsSpace(r), r == '.', r == '-':
 			// séparateur de présentation, ignoré
 		default:
 			return "", false

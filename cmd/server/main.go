@@ -1041,6 +1041,8 @@ func parseSkipTypes(skipTypes []string) []goanon.EntityType {
 		goanon.TypePER, goanon.TypeLOC, goanon.TypeORG, goanon.TypeMISC,
 		goanon.TypeEMAIL, goanon.TypeIPV4, goanon.TypeIPV6,
 		goanon.TypeIBAN, goanon.TypeSIRET, goanon.TypeSIREN, goanon.TypePHONE,
+		goanon.TypeNIR, goanon.TypeCARD, goanon.TypeVAT, goanon.TypeLicensePlate,
+		goanon.TypeBirthDate, goanon.TypeHealthID, goanon.TypeIDDocument, goanon.TypeCaseNumber,
 		goanon.TypeAPIKey, goanon.TypeJWT, goanon.TypeSecret,
 	}
 	var result []goanon.EntityType

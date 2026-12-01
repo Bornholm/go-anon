@@ -1,5 +1,6 @@
 // Package checksum implémente les clés de contrôle des identifiants reconnus
-// par les patterns intégrés de pkg/ner (SIREN, SIRET, IBAN, NIR).
+// par les patterns intégrés de pkg/ner (SIREN, SIRET, IBAN, NIR, numéro de TVA,
+// carte bancaire).
 //
 // Ces identifiants ont tous une structure régulière, ce qui rend leur détection
 // par expression régulière triviale — mais très bruitée. Une facture ou un

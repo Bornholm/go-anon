@@ -9,6 +9,43 @@ régler.
 Le cadrage juridique (pseudonymisation, modèle de menace, checklist RGPD) est
 traité dans [`rgpd.md`](rgpd.md).
 
+## Identifiants structurés
+
+`WithBuiltinRegexPatterns()` ajoute au modèle les identifiants qui se
+reconnaissent à leur forme. Ceux qui portent une clé de contrôle ne sont
+retenus que si elle est juste : un numéro de dossier de quatorze chiffres n'est
+pas un SIRET.
+
+| Type             | Ce qui est reconnu                                                            | Contrôle                            |
+| ---------------- | ----------------------------------------------------------------------------- | ----------------------------------- |
+| `EMAIL`          | Adresse électronique, lettres accentuées et domaine coupé après un tiret admis | —                                   |
+| `PHONE`          | `06 12 34 56 78`, `06.12.34.56.78`, `+33 (0)6…`, `0033 6…`, `0 800 123 456`   | —                                   |
+| `IPV4`, `IPV6`   | Adresses IP, hors suite pointée plus longue (OID) et opérateur `::` d'un code | Ce qui entoure le span              |
+| `IBAN`           | Tous pays, groupé ou non, majuscules ou minuscules                            | mod-97, longueur du pays            |
+| `VAT`            | Numéro de TVA intracommunautaire français                                     | Clé de TVA, Luhn du SIREN           |
+| `NIR`            | Numéro de sécurité sociale à quinze caractères, Corse comprise                | Clé mod-97, sexe, mois, département |
+| `CARD`           | Carte bancaire à seize chiffres, American Express à quinze                    | Luhn, préfixe                       |
+| `SIRET`, `SIREN` | D'un bloc ou groupés par trois chiffres                                       | Luhn                                |
+| `LICENSE_PLATE`  | Plaque française depuis 2009 (`AB-123-CD`)                                    | Lettres admises                     |
+
+Quatre types ne se reconnaissent qu'à leur libellé. Seule la valeur est
+remplacée, le libellé reste lisible. `goanon.LabeledPatterns()` les donne seuls.
+
+| Type          | Libellés                                                                   | Exemple                  |
+| ------------- | -------------------------------------------------------------------------- | ------------------------ |
+| `BIRTHDATE`   | né le, née le, date de naissance, born, date of birth, fecha de nacimiento | `né le 12/03/1980`       |
+| `HEALTH_ID`   | RPPS, ADELI, FINESS, IPP, NIP, INS                                         | `RPPS 10003456789`       |
+| `ID_DOCUMENT` | passeport, carte d'identité, CNI, titre de séjour, permis de conduire      | `Passeport n° 12AB34567` |
+| `CASE_NUMBER` | RG, parquet, Portalis                                                      | `N° RG 23/01234`         |
+
+Sans libellé, ces valeurs ne sont pas reconnues : une date isolée ou un numéro
+de dix chiffres dans une colonne de tableur restent au modèle.
+
+Restent des faux positifs que la forme ne permet pas d'écarter : un numéro de
+version à quatre nombres est pris pour une adresse IP s'il n'est pas précédé de
+« version », une référence de dix chiffres commençant par 0 pour un téléphone,
+et une référence de neuf ou quatorze chiffres passe Luhn une fois sur dix.
+
 ## Secrets
 
 Les types `API_KEY`, `JWT` et `SECRET` (jetons GitHub/Stripe/AWS, Bearer,
