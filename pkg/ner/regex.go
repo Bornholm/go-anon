@@ -79,8 +79,9 @@ func shorten(text string, start, end int, validate func(string) bool) int {
 // masqué étant écartée pour chevauchement.
 //
 // Les entités du résultat ne se chevauchent pas, pour autant que celles
-// reçues ne se chevauchaient pas. Une entité reçue qui dépasse du texte est
-// lue comme s'arrêtant à ses bornes.
+// reçues ne se chevauchaient pas. Une entité reçue qui dépasse du texte cède
+// comme si elle s'arrêtait à ses bornes ; si elle ne cède rien, elle revient
+// telle quelle, bornes comprises.
 func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 	return func(text string, entities []Entity) []Entity {
 		if len(patterns) == 0 || text == "" {
