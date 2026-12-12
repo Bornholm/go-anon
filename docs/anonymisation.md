@@ -1,7 +1,7 @@
 # Anonymisation: secrets, placeholders, stratégies et vérification
 
-L'anonymiseur fait plus que substituer les entités détectées. Il écarte les
-secrets du mapping pour qu'ils ne soient jamais restaurables, tire un nonce par
+L'anonymiseur fait plus que substituer les entités détectées. Il écarte par
+défaut les secrets du mapping pour qu'ils ne soient pas restaurables, tire un nonce par
 session pour rendre ses placeholders imprévisibles, et relit sa propre sortie
 avant de la livrer. Voici comment ces mécanismes fonctionnent et comment les
 régler.
@@ -55,6 +55,24 @@ par un marqueur fixe `⟦API_KEY_REDACTED⟧`, n'entrent ni dans `Mapping` ni da
 n'apparaît pas non plus dans `Result.Entities`, sauf `WithExposeSecrets(true)`,
 réservé au débogage local. Deux occurrences d'un même secret reçoivent un
 marqueur identique et indistinct, sans corrélation possible.
+
+`WithReversibleSecrets()` lève ce court-circuit, pour le cas où le texte
+anonymisé doit revenir porteur de la valeur d'origine. C'est le cas d'un agent
+qui lit un fichier de configuration puis le réécrit : sans l'option, le
+marqueur remplace la clé dans le fichier. Le secret reçoit alors le
+placeholder de la stratégie (`⟦API_KEY_1_nonce⟧` sous `tag`), entre dans
+`Mapping` et `OriginalToPlaceholder`, et `Deanonymize` le restaure.
+
+- **Ce qui ne change pas.** Le destinataire du texte anonymisé ne voit pas le
+  secret, et `Result.Entities` masque toujours sa forme de surface.
+- **Ce qui change.** La valeur du secret vit dans le mapping : dans la
+  `Session` et dans tout `SessionState` sérialisé. Une table de
+  ré-identification conservée devient un coffre à secrets, à protéger comme
+  tel. Deux occurrences d'un même secret partagent aussi un placeholder, donc
+  se laissent relier.
+- **Selon la stratégie.** Sous `redact`, un secret est caviardé comme le reste
+  et l'option ne rend rien réversible. Sous `hash`, il reçoit un digest HMAC
+  comme toute entité.
 
 ## Placeholders
 

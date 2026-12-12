@@ -220,8 +220,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
-		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus.
-		if ner.IsSecretType(ent.Type) {
+		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
+		// WithReversibleSecrets.
+		if ner.IsSecretType(ent.Type) && !params.reversibleSecrets {
 			continue
 		}
 
@@ -254,7 +255,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	entityReplacements := make([]string, len(entities))
 	for i, ent := range entities {
 		switch {
-		case ner.IsSecretType(ent.Type):
+		case ner.IsSecretType(ent.Type) && !params.reversibleSecrets:
 			entityReplacements[i] = params.secretPlaceholder(ent.Type)
 		case a.config.Strategy == Redact && a.config.CustomReplacers[ent.Type] == nil:
 			// Un bloc tiré par occurrence : deux spans caviardés ne doivent pas se

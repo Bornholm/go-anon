@@ -20,6 +20,7 @@ type anonymizeParams struct {
 	legacyPlaceholders bool
 	escapeCollisions   bool
 	exposeSecrets      bool
+	reversibleSecrets  bool
 
 	hashKey      HashKey
 	hashScope    string
@@ -203,6 +204,27 @@ func WithEscapeCollisions() AnonymizeOption {
 func WithExposeSecrets(expose bool) AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.exposeSecrets = expose
+	}
+}
+
+// WithReversibleSecrets fait traiter les secrets (API_KEY, JWT, SECRET) comme
+// les autres entités : ils reçoivent le placeholder de la stratégie, entrent
+// dans Mapping et OriginalToPlaceholder, et Deanonymize les restaure. Défaut :
+// désactivé — un secret est remplacé par un marqueur fixe et perdu.
+//
+// À réserver au cas où le texte anonymisé revient sous une forme qui doit
+// porter la valeur d'origine, typiquement un agent qui lit un fichier puis le
+// réécrit : sans cette option, le marqueur remplace le secret dans le fichier.
+//
+// Le modèle de menace change : la valeur du secret vit dans le mapping, donc
+// dans la Session et dans tout SessionState sérialisé, au même titre qu'un nom.
+// Le destinataire du texte anonymisé ne la voit toujours pas. Sous Redact, un
+// secret est caviardé comme le reste et reste irréversible ; sous Hash, il
+// reçoit un digest HMAC comme toute entité. Result.Entities continue de masquer
+// sa forme de surface, sauf WithExposeSecrets(true).
+func WithReversibleSecrets() AnonymizeOption {
+	return func(p *anonymizeParams) {
+		p.reversibleSecrets = true
 	}
 }
 

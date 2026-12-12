@@ -21,7 +21,9 @@ const (
 // personnelles au sens du RGPD mais des credentials : les conserver dans une
 // table de ré-identification transformerait celle-ci en coffre à secrets, et un
 // pseudonyme stable permettrait de corréler les usages d'un même secret.
-// L'anonymiseur les caviarde donc systématiquement, quelle que soit la stratégie.
+// L'anonymiseur les caviarde donc par défaut, quelle que soit la stratégie.
+// WithReversibleSecrets les fait entrer dans le mapping, en connaissance de
+// cause, quand le texte anonymisé doit revenir porteur de leur valeur.
 func IsSecretType(t EntityType) bool {
 	switch t {
 	case TypeAPIKey, TypeJWT, TypeSecret:
