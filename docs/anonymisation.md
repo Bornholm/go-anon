@@ -78,7 +78,10 @@ placeholder de la stratégie (`⟦API_KEY_1_nonce⟧` sous `tag`), entre dans
   mots de passe égaux à la casse près reçoivent deux placeholders et
   reviennent chacun tel quel. La passe de cohérence rattrape, dans le texte de
   l'appel, une occurrence exacte d'un secret de cet appel, jamais une
-  variante. Une `Session` retient lesquelles de ses
+  variante. Une forme détectée comme secret le reste pour toute la session,
+  même quand une entité ordinaire la porte aussi : cette entité reprend le
+  placeholder du secret par la forme exacte, et sa forme est masquée dans
+  `Result.Entities`. Une `Session` retient lesquelles de ses
   entrées sont des secrets, et son `SessionState` les liste dans `Secrets` :
   un état qui en porte passe en version 2, qu'une version antérieure de la
   bibliothèque refuse au lieu de mêler ces secrets au rapprochement flou. Un

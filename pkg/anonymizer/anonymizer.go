@@ -218,13 +218,11 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		return assignOrder[i].Start < assignOrder[j].Start
 	})
 
-	// secrets retient les formes des secrets mis au mapping par cet appel, et
-	// ordinary celles qu'y met une entité ordinaire. Une forme des deux à la
-	// fois n'a qu'un placeholder et n'est pas marquée secrète : elle n'est pas
-	// comparée octet pour octet. Décidé après la boucle, l'ordre de traitement
-	// des entités n'y change rien.
+	// secrets retient les formes des secrets mis au mapping par cet appel. Une
+	// forme détectée comme secret le reste pour la session : comparée octet
+	// pour octet, hors du cache flou, masquée dans Result.Entities, listée
+	// dans SessionState, même quand une entité ordinaire la porte aussi.
 	secrets := make(map[string]bool)
-	ordinary := make(map[string]bool)
 	// sharedWithSecret retient les formes ordinaires qui ont repris le
 	// placeholder d'un secret : la passe d'association les lit par leur forme
 	// exacte, pas par le cache flou.
@@ -247,33 +245,19 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			// exacte quel que soit ConsistentMap : une seconde entrée de mapping
 			// dupliquerait sa valeur sous un placeholder absent du texte.
 			//
-			// Une forme qu'une entité ordinaire a mise au mapping, dans cet
-			// appel ou dans la session, garde son placeholder et reste
-			// ordinaire.
-			var known bool
-			replacement, known = knownPlaceholder(ent.Text, result, params)
-			if !known || secrets[ent.Text] || params.session.hasSecret(ent.Text) {
-				secrets[ent.Text] = true
-			}
+			// Une forme qu'une entité ordinaire a déjà mise au mapping garde
+			// son placeholder : une forme n'en porte qu'un.
+			replacement, _ = knownPlaceholder(ent.Text, result, params)
+			secrets[ent.Text] = true
 		default:
-			ordinary[ent.Text] = true
-			// Un secret de même forme, traité plus tôt dans cet appel ou dans
-			// la session, l'a mise au mapping hors du cache flou : une seconde
-			// entrée dupliquerait la valeur sous un placeholder absent du
-			// texte. Repris par la forme exacte, avant le cache flou, qu'une
-			// variante de casse ordinaire a pu remplir : elle ferait restituer
-			// la variante. La forme devient ordinaire ; elle entre au cache
-			// flou si la clé est libre, pour les appels suivants.
+			// Une forme d'un secret, de cet appel ou de la session, reste
+			// exacte : l'entité ordinaire reprend le placeholder du secret par
+			// la forme exacte, avant le cache flou, qu'une variante de casse a
+			// pu remplir et qui ferait restituer la variante, et sans y écrire.
 			if secrets[ent.Text] || params.session.hasSecret(ent.Text) {
 				if placeholder, known := knownPlaceholder(ent.Text, result, params); known {
 					replacement = placeholder
 					sharedWithSecret[ent.Text] = true
-					if useConsistentCache {
-						key := normalizeForFuzzy(ent.Text)
-						if _, taken := consistentCache[key]; !taken {
-							consistentCache[strings.Clone(key)] = replacement
-						}
-					}
 					break
 				}
 			}
@@ -386,9 +370,6 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	// de l'entité retrouvée, et dropRedactedMappings retient les entités d'un
 	// CustomReplacer par leur forme de surface.
 	if !params.exposeSecrets {
-		// Sur l'état de session en entrée d'appel : au tour où une entité
-		// ordinaire reprend la forme d'un secret, elle est encore masquée,
-		// côté prudent, même si la forme cesse ensuite d'être secrète.
 		result.Entities = redactSecretEntities(result.Entities, params.session.hasSecret)
 	}
 
@@ -415,20 +396,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		for k, v := range result.OriginalToPlaceholder {
 			params.session.OriginalToPlaceholder[strings.Clone(k)] = v
 		}
-		// Une forme qu'une entité ordinaire porte cesse d'être un secret de la
-		// session, y compris quand un appel antérieur l'y avait marquée.
-		for surface := range ordinary {
-			// Seulement si l'entrée a survécu : sous Redact, dropRedactedMappings
-			// a pu la retirer, et un placeholder de secret d'un appel antérieur
-			// représente encore la forme dans la session.
-			if _, kept := result.OriginalToPlaceholder[surface]; kept {
-				delete(params.session.secrets, surface)
-			}
-		}
 		for secret := range secrets {
-			if ordinary[secret] {
-				continue
-			}
 			// Sous Redact, dropRedactedMappings a pu retirer l'entrée.
 			if _, kept := result.OriginalToPlaceholder[secret]; kept {
 				params.session.secrets[strings.Clone(secret)] = struct{}{}

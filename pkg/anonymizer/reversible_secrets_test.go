@@ -350,8 +350,8 @@ func TestReversibleSecrets_StateWithoutSecretStaysVersion1(t *testing.T) {
 }
 
 // Une forme déjà mise au mapping par une entité ordinaire garde son
-// placeholder sous un secret de même forme, sans être marquée secrète.
-func TestReversibleSecrets_SurfaceOfAnOrdinaryEntityIsNotMarkedSecret(t *testing.T) {
+// placeholder sous un secret de même forme, et devient un secret de la session.
+func TestReversibleSecrets_SecretAfterAnOrdinaryEntityOfTheSameForm(t *testing.T) {
 	original := "Rendez-vous à Jupiter.\nPASSWORD=Jupiter\n"
 	entities := []ner.Entity{
 		spanEntity(original, "Jupiter", ner.TypeLOC),
@@ -367,14 +367,17 @@ func TestReversibleSecrets_SurfaceOfAnOrdinaryEntityIsNotMarkedSecret(t *testing
 	if err != nil || restored != original {
 		t.Errorf("round-trip = %q (%v), want %q", restored, err, original)
 	}
-	if st := session.State(); st.Version != 1 || st.Secrets != nil {
-		t.Errorf("state = version %d, secrets %v ; want the surface left ordinary", st.Version, st.Secrets)
+	if len(result.Mapping) != 1 {
+		t.Errorf("mapping = %v, want a single entry", result.Mapping)
+	}
+	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+		t.Errorf("state = version %d, secrets %v ; want the surface listed as a secret", st.Version, st.Secrets)
 	}
 }
 
 // Un secret qui précède une entité ordinaire de même forme et de même priorité
 // (EMAIL) partage son placeholder, sans seconde entrée de mapping, et la forme
-// reste ordinaire.
+// reste un secret de la session.
 func TestReversibleSecrets_SecretBeforeAnOrdinaryEntityOfTheSameForm(t *testing.T) {
 	const email = "jean@example.com"
 	original := "PASSWORD=" + email + "\nÉcrire à " + email + "\n"
@@ -409,14 +412,14 @@ func TestReversibleSecrets_SecretBeforeAnOrdinaryEntityOfTheSameForm(t *testing.
 				t.Errorf("consistent=%v: l'entité %s porte la valeur du secret dans Result.Entities", consistent, e.Type)
 			}
 		}
-		if st := session.State(); st.Version != 1 || st.Secrets != nil {
-			t.Errorf("consistent=%v: state = version %d, secrets %v ; want the surface left ordinary", consistent, st.Version, st.Secrets)
+		if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+			t.Errorf("consistent=%v: state = version %d, secrets %v ; want the surface listed as a secret", consistent, st.Version, st.Secrets)
 		}
 	}
 }
 
 // D'un appel à l'autre : une entité ordinaire égale à un secret d'un appel
-// antérieur reprend son placeholder, et la forme cesse d'être secrète.
+// antérieur reprend son placeholder, et la forme reste un secret.
 func TestReversibleSecrets_OrdinaryEntityAfterASecretOfThePreviousCall(t *testing.T) {
 	const email = "jean@example.com"
 	ctx := context.Background()
@@ -436,11 +439,10 @@ func TestReversibleSecrets_OrdinaryEntityAfterASecretOfThePreviousCall(t *testin
 	if strings.Contains(secondResult.Text, email) {
 		t.Errorf("l'adresse subsiste en clair : %q", secondResult.Text)
 	}
-	// Au tour de transition, la forme est encore secrète en entrée d'appel :
-	// Result.Entities la masque.
+	// La forme reste un secret : Result.Entities la masque.
 	for _, e := range secondResult.Entities {
 		if e.Text == email {
-			t.Errorf("l'entité %s porte la valeur du secret au tour de transition", e.Type)
+			t.Errorf("l'entité %s porte la valeur du secret", e.Type)
 		}
 	}
 	if firstResult.OriginalToPlaceholder[email] != secondResult.OriginalToPlaceholder[email] {
@@ -449,8 +451,8 @@ func TestReversibleSecrets_OrdinaryEntityAfterASecretOfThePreviousCall(t *testin
 	if len(session.Mapping) != 1 {
 		t.Errorf("mapping de session = %v, want une seule entrée", session.Mapping)
 	}
-	if st := session.State(); st.Version != 1 || st.Secrets != nil {
-		t.Errorf("state = version %d, secrets %v ; want la forme redevenue ordinaire", st.Version, st.Secrets)
+	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+		t.Errorf("state = version %d, secrets %v ; want la forme toujours secrète", st.Version, st.Secrets)
 	}
 }
 
@@ -524,14 +526,22 @@ func TestReversibleSecrets_ExactSecretFormBeatsAnOrdinaryCaseVariant(t *testing.
 		return result
 	}
 	first := call("PASSWORD=Secret123", "Secret123", ner.TypeSecret)
-	call("Lieu-dit secret123.", "secret123", ner.TypeLOC)
-	third := call("Lieu-dit Secret123.", "Secret123", ner.TypeLOC)
-
-	if third.OriginalToPlaceholder["Secret123"] != first.OriginalToPlaceholder["Secret123"] {
-		t.Errorf("placeholder = %q, want celui du secret %q", third.OriginalToPlaceholder["Secret123"], first.OriginalToPlaceholder["Secret123"])
+	second := call("Lieu-dit secret123.", "secret123", ner.TypeLOC)
+	// La forme exacte, deux fois : la reprise exacte tient d'un appel à
+	// l'autre.
+	for range 2 {
+		again := call("Lieu-dit Secret123.", "Secret123", ner.TypeLOC)
+		if again.OriginalToPlaceholder["Secret123"] != first.OriginalToPlaceholder["Secret123"] {
+			t.Errorf("placeholder = %q, want celui du secret %q", again.OriginalToPlaceholder["Secret123"], first.OriginalToPlaceholder["Secret123"])
+		}
+		restored, err := Deanonymize(again.Text, session.Mapping)
+		if err != nil || restored != "Lieu-dit Secret123." {
+			t.Errorf("round-trip = %q (%v), want la forme exacte", restored, err)
+		}
 	}
-	restored, err := Deanonymize(third.Text, session.Mapping)
-	if err != nil || restored != "Lieu-dit Secret123." {
-		t.Errorf("round-trip = %q (%v), want la forme exacte", restored, err)
+	// La variante garde sa valeur.
+	restored, err := Deanonymize(second.Text, session.Mapping)
+	if err != nil || restored != "Lieu-dit secret123." {
+		t.Errorf("round-trip de la variante = %q (%v), want secret123", restored, err)
 	}
 }
