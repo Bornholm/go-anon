@@ -258,11 +258,16 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 					replacement = cached
 				}
 			}
-			// Un secret de même forme, traité plus tôt, l'a mise au mapping
-			// hors du cache flou : une seconde entrée dupliquerait la valeur
-			// sous un placeholder absent du texte.
-			if replacement == "" && secrets[ent.Text] {
-				replacement = result.OriginalToPlaceholder[ent.Text]
+			// Un secret de même forme, traité plus tôt dans cet appel ou dans
+			// la session, l'a mise au mapping hors du cache flou : une seconde
+			// entrée dupliquerait la valeur sous un placeholder absent du
+			// texte. La forme devient ordinaire et entre au cache flou, où la
+			// passe d'association la lit.
+			if replacement == "" && (secrets[ent.Text] || params.session.hasSecret(ent.Text)) {
+				replacement, _ = knownPlaceholder(ent.Text, result, params)
+				if replacement != "" && useConsistentCache {
+					consistentCache[strings.Clone(normalizeForFuzzy(ent.Text))] = replacement
+				}
 			}
 		}
 		if replacement == "" {
@@ -393,6 +398,11 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 		for k, v := range result.OriginalToPlaceholder {
 			params.session.OriginalToPlaceholder[strings.Clone(k)] = v
+		}
+		// Une forme qu'une entité ordinaire porte cesse d'être un secret de la
+		// session, y compris quand un appel antérieur l'y avait marquée.
+		for surface := range ordinary {
+			delete(params.session.secrets, surface)
 		}
 		for secret := range secrets {
 			if ordinary[secret] {

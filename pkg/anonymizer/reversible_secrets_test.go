@@ -382,16 +382,24 @@ func TestReversibleSecrets_SecretBeforeAnOrdinaryEntityOfTheSameForm(t *testing.
 		spanEntity(original, email, ner.TypeSecret),
 		spanEntityAfter(original, email, strings.Index(original, "\n"), ner.TypeEMAIL),
 	}
+	// Sans passe : la passe de cohérence rattraperait l'occurrence et
+	// masquerait un remplacement manqué.
 	for _, consistent := range []bool{true, false} {
-		anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: consistent})
+		anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: consistent, Passes: []AnonymizePass{}})
 		session := NewSession()
 		result, err := anon.Anonymize(context.Background(), original, WithSession(session), WithReversibleSecrets())
 		if err != nil {
 			t.Fatalf("Anonymize: %v", err)
 		}
+		if strings.Contains(result.Text, email) {
+			t.Errorf("consistent=%v: une occurrence subsiste en clair : %q", consistent, result.Text)
+		}
 		restored, err := Deanonymize(result.Text, result.Mapping)
 		if err != nil || restored != original {
 			t.Errorf("consistent=%v: round-trip = %q (%v), want %q", consistent, restored, err, original)
+		}
+		if _, err := anon.Anonymize(context.Background(), original, WithReversibleSecrets(), WithStrictVerification()); err != nil {
+			t.Errorf("consistent=%v: vérification stricte : %v", consistent, err)
 		}
 		if len(result.Mapping) != 1 {
 			t.Errorf("consistent=%v: mapping = %v, want a single entry", consistent, result.Mapping)
@@ -399,5 +407,37 @@ func TestReversibleSecrets_SecretBeforeAnOrdinaryEntityOfTheSameForm(t *testing.
 		if st := session.State(); st.Version != 1 || st.Secrets != nil {
 			t.Errorf("consistent=%v: state = version %d, secrets %v ; want the surface left ordinary", consistent, st.Version, st.Secrets)
 		}
+	}
+}
+
+// D'un appel à l'autre : une entité ordinaire égale à un secret d'un appel
+// antérieur reprend son placeholder, et la forme cesse d'être secrète.
+func TestReversibleSecrets_OrdinaryEntityAfterASecretOfThePreviousCall(t *testing.T) {
+	const email = "jean@example.com"
+	ctx := context.Background()
+	first := "PASSWORD=" + email
+	second := "Écrire à " + email
+	session := NewSession()
+	secretAnon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(first, email, ner.TypeSecret)}}, Config{Strategy: TagReplace, ConsistentMap: true})
+	firstResult, err := secretAnon.Anonymize(ctx, first, WithSession(session), WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	emailAnon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(second, email, ner.TypeEMAIL)}}, Config{Strategy: TagReplace, ConsistentMap: true})
+	secondResult, err := emailAnon.Anonymize(ctx, second, WithSession(session), WithReversibleSecrets(), WithStrictVerification())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if strings.Contains(secondResult.Text, email) {
+		t.Errorf("l'adresse subsiste en clair : %q", secondResult.Text)
+	}
+	if firstResult.OriginalToPlaceholder[email] != secondResult.OriginalToPlaceholder[email] {
+		t.Errorf("placeholders = %q puis %q, want le même", firstResult.OriginalToPlaceholder[email], secondResult.OriginalToPlaceholder[email])
+	}
+	if len(session.Mapping) != 1 {
+		t.Errorf("mapping de session = %v, want une seule entrée", session.Mapping)
+	}
+	if st := session.State(); st.Version != 1 || st.Secrets != nil {
+		t.Errorf("state = version %d, secrets %v ; want la forme redevenue ordinaire", st.Version, st.Secrets)
 	}
 }
