@@ -98,6 +98,11 @@ type Result struct {
 	// Verification est renseigné par WithVerification ; nil sinon. En mode
 	// strict, le rapport voyage dans l'erreur, pas dans un Result.
 	Verification *VerificationReport
+
+	// secretSurfaces, le temps des passes : les formes de secret (de l'appel
+	// ou de la session) que portent les entités, que ConsistencyPass ne
+	// rapproche que par leur forme exacte.
+	secretSurfaces map[string]bool
 }
 
 // New crée un nouvel Anonymizer. Si config.Passes est nil, les passes par
@@ -333,9 +338,18 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 	}
 
+	for _, e := range result.Entities {
+		if secrets[e.Text] || params.session.hasSecret(e.Text) {
+			if result.secretSurfaces == nil {
+				result.secretSurfaces = make(map[string]bool)
+			}
+			result.secretSurfaces[e.Text] = true
+		}
+	}
 	for _, pass := range a.config.Passes {
 		result.Text = pass(text, result)
 	}
+	result.secretSurfaces = nil
 
 	if params.verify {
 		patterns := params.verifyPatterns
@@ -536,12 +550,13 @@ func ConsistencyPass() AnonymizePass {
 		sort.Slice(sortedByType, func(i, j int) bool {
 			return typePriority(sortedByType[i].Type) > typePriority(sortedByType[j].Type)
 		})
-		// Un secret (WithReversibleSecrets) n'est rapproché que par sa forme
-		// exacte : une variante de casse est une autre valeur, que le
-		// remplacer par le placeholder ferait restituer fausse.
+		// Un secret (WithReversibleSecrets), et toute entité ordinaire qui en
+		// porte la forme, n'est rapproché que par sa forme exacte : une
+		// variante de casse est une autre valeur, que le remplacer par le
+		// placeholder ferait restituer fausse.
 		exactMap := make(map[string]string)
 		for _, ent := range sortedByType {
-			if ner.IsSecretType(ent.Type) {
+			if ner.IsSecretType(ent.Type) || result.secretSurfaces[ent.Text] {
 				if placeholder := result.OriginalToPlaceholder[ent.Text]; placeholder != "" {
 					exactMap[ent.Text] = placeholder
 				}
@@ -576,7 +591,7 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 		for _, ent := range sortedByType {
-			if ent.Type != ner.TypePER {
+			if ent.Type != ner.TypePER || result.secretSurfaces[ent.Text] {
 				continue
 			}
 			placeholder := result.OriginalToPlaceholder[ent.Text]

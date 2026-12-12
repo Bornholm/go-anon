@@ -545,3 +545,33 @@ func TestReversibleSecrets_ExactSecretFormBeatsAnOrdinaryCaseVariant(t *testing.
 		t.Errorf("round-trip de la variante = %q (%v), want secret123", restored, err)
 	}
 }
+
+// Avec la passe de cohérence par défaut : une entité ordinaire qui porte la
+// forme d'un secret ne fait pas rapprocher une variante de casse manquée, ni
+// dans l'appel du secret, ni dans un appel suivant.
+func TestReversibleSecrets_ConsistencyPassKeepsASharedSurfaceExact(t *testing.T) {
+	ctx := context.Background()
+	session := NewSession()
+	check := func(text string, entities []ner.Entity) {
+		t.Helper()
+		anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: true})
+		result, err := anon.Anonymize(ctx, text, WithSession(session), WithReversibleSecrets())
+		if err != nil {
+			t.Fatalf("Anonymize: %v", err)
+		}
+		if !strings.Contains(result.Text, "secret123") {
+			t.Errorf("la variante manquée a été remplacée : %q", result.Text)
+		}
+		restored, err := Deanonymize(result.Text, session.Mapping)
+		if err != nil || restored != text {
+			t.Errorf("round-trip = %q (%v), want %q", restored, err, text)
+		}
+	}
+	first := "PASSWORD=Secret123 au lieu-dit Secret123, pas secret123."
+	check(first, []ner.Entity{
+		spanEntity(first, "Secret123", ner.TypeSecret),
+		spanEntityAfter(first, "Secret123", strings.Index(first, "lieu-dit"), ner.TypeLOC),
+	})
+	second := "Au lieu-dit Secret123, pas secret123."
+	check(second, []ner.Entity{spanEntity(second, "Secret123", ner.TypeLOC)})
+}
