@@ -214,9 +214,15 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 
 	// Passe 1 : assigner les remplacements dans l'ordre type-priorité DESC puis
 	// start ASC, afin que [PERSON_1] corresponde à la première mention dans le texte.
+	// Les secrets d'abord (ignorés sans WithReversibleSecrets) : un secret tire
+	// son placeholder par sa stratégie, CustomReplacer compris, et une entité
+	// ordinaire de même forme le reprend.
 	assignOrder := make([]ner.Entity, len(entities))
 	copy(assignOrder, entities)
 	sort.Slice(assignOrder, func(i, j int) bool {
+		if si, sj := ner.IsSecretType(assignOrder[i].Type), ner.IsSecretType(assignOrder[j].Type); si != sj {
+			return si
+		}
 		if typePriority(assignOrder[i].Type) != typePriority(assignOrder[j].Type) {
 			return typePriority(assignOrder[i].Type) > typePriority(assignOrder[j].Type)
 		}
@@ -232,9 +238,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	// placeholder d'un secret : la passe d'association les lit par leur forme
 	// exacte, pas par le cache flou.
 	sharedWithSecret := make(map[string]bool)
-	// Formes des secrets réversibles de l'appel, connues avant la boucle :
-	// typePriority traite les entités ordinaires d'abord, et une forme de
-	// secret ne doit jamais toucher le cache flou, même avant son secret.
+	// Formes des secrets réversibles de l'appel, connues avant la boucle : une
+	// forme de secret ne touche jamais le cache flou, quel que soit l'ordre
+	// d'assignation.
 	for _, ent := range entities {
 		if ner.IsSecretType(ent.Type) && a.reversibleSecret(ent, params) {
 			secrets[ent.Text] = true
@@ -278,7 +284,10 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 				break
 			}
 			if useConsistentCache {
-				if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
+				// Jamais le placeholder d'un secret par rapprochement flou : une
+				// entrée écrite avant que sa forme ne devienne secrète ferait
+				// écraser la valeur du secret par la variante.
+				if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok && !a.holdsSecret(cached, secrets, result, params) {
 					replacement = cached
 				}
 			}
@@ -875,6 +884,16 @@ func isWordBoundary(text string, start, end int) bool {
 		}
 	}
 	return true
+}
+
+// holdsSecret indique si placeholder représente une forme de secret, de cet
+// appel (secrets) ou de la session.
+func (a *Anonymizer) holdsSecret(placeholder string, secrets map[string]bool, result *Result, params *anonymizeParams) bool {
+	original, ok := result.Mapping[placeholder]
+	if !ok && params.session != nil {
+		original, ok = params.session.Mapping[placeholder]
+	}
+	return ok && (secrets[original] || params.session.hasSecret(original))
 }
 
 // reversibleSecret indique si le secret ent entre au mapping. Il faut

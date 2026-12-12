@@ -608,3 +608,57 @@ func TestReversibleSecrets_OrdinaryBeforeItsSecretLeavesTheFuzzyCacheAlone(t *te
 		}
 	}
 }
+
+// Une entrée du cache flou écrite avant que sa forme ne devienne un secret ne
+// donne pas le placeholder du secret à une variante de casse.
+func TestReversibleSecrets_FuzzyEntryWrittenBeforePromotion(t *testing.T) {
+	ctx := context.Background()
+	session := NewSession()
+	call := func(text, surface string, typ ner.EntityType) *Result {
+		t.Helper()
+		anon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(text, surface, typ)}},
+			Config{Strategy: TagReplace, ConsistentMap: true, Passes: []AnonymizePass{}})
+		result, err := anon.Anonymize(ctx, text, WithSession(session), WithReversibleSecrets())
+		if err != nil {
+			t.Fatalf("Anonymize: %v", err)
+		}
+		return result
+	}
+	call("Lieu-dit Secret123.", "Secret123", ner.TypeLOC)
+	secret := call("PASSWORD=Secret123", "Secret123", ner.TypeSecret)
+	variant := call("Lieu-dit secret123.", "secret123", ner.TypeLOC)
+
+	if variant.OriginalToPlaceholder["secret123"] == secret.OriginalToPlaceholder["Secret123"] {
+		t.Errorf("la variante a reçu le placeholder du secret %q", secret.OriginalToPlaceholder["Secret123"])
+	}
+	restored, err := Deanonymize(secret.Text, session.Mapping)
+	if err != nil || restored != "PASSWORD=Secret123" {
+		t.Errorf("round-trip du secret = %q (%v)", restored, err)
+	}
+}
+
+// Sous Redact, un secret à CustomReplacer qui partage sa forme avec une entité
+// ordinaire passe par son CustomReplacer ; l'occurrence ordinaire reste
+// caviardée.
+func TestReversibleSecrets_RedactCustomReplacerWithASharedSurface(t *testing.T) {
+	original := "Lieu-dit Jupiter, PASSWORD=Jupiter"
+	anon := New(&mockRecognizer{entities: []ner.Entity{
+		spanEntity(original, "Jupiter", ner.TypeLOC),
+		spanEntityAfter(original, "Jupiter", strings.Index(original, "PASSWORD"), ner.TypeSecret),
+	}}, Config{Strategy: Redact, Passes: []AnonymizePass{}, CustomReplacers: map[ner.EntityType]ReplacerFunc{
+		ner.TypeSecret: func(_ ner.Entity, i int) string { return "<SECRET_" + string(rune('0'+i)) + ">" },
+	}})
+	result, err := anon.Anonymize(context.Background(), original, WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if !strings.HasSuffix(result.Text, "PASSWORD=<SECRET_1>") {
+		t.Errorf("CustomReplacer attendu sur le secret : %q", result.Text)
+	}
+	if strings.Contains(result.Text, "Jupiter") {
+		t.Errorf("la forme subsiste en clair : %q", result.Text)
+	}
+	if len(result.Mapping) != 1 || result.Mapping["<SECRET_1>"] != "Jupiter" {
+		t.Errorf("mapping = %v, want <SECRET_1> seul", result.Mapping)
+	}
+}
