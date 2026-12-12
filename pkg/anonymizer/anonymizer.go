@@ -373,7 +373,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	// de l'entité retrouvée, et dropRedactedMappings retient les entités d'un
 	// CustomReplacer par leur forme de surface.
 	if !params.exposeSecrets {
-		result.Entities = redactSecretEntities(result.Entities)
+		result.Entities = redactSecretEntities(result.Entities, params.session.hasSecret)
 	}
 
 	if params.session != nil {
@@ -512,13 +512,13 @@ func (a *Anonymizer) hashReplacement(ent ner.Entity, params *anonymizeParams) (s
 // redactSecretEntities remplace la forme de surface des entités secrètes par un
 // résumé sans contenu. La slice d'origine n'est copiée que si nécessaire.
 //
-// Toute entité dont la forme est celle d'un secret est masquée, quel que soit
-// son type : une entité ordinaire de même forme porterait sinon la valeur du
-// secret.
-func redactSecretEntities(entities []ner.Entity) []ner.Entity {
+// Toute entité dont la forme est celle d'un secret, de cet appel ou connu par
+// knownSecret (la session), est masquée quel que soit son type : une entité
+// ordinaire de même forme porterait sinon la valeur du secret.
+func redactSecretEntities(entities []ner.Entity, knownSecret func(string) bool) []ner.Entity {
 	secretSurfaces := make(map[string]bool)
 	for _, e := range entities {
-		if ner.IsSecretType(e.Type) {
+		if ner.IsSecretType(e.Type) || knownSecret(e.Text) {
 			secretSurfaces[e.Text] = true
 		}
 	}

@@ -487,8 +487,15 @@ func TestReversibleSecrets_RedactDroppedOrdinaryKeepsTheSecret(t *testing.T) {
 	second := "Rendez-vous à Jupiter."
 	locAnon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(second, "Jupiter", ner.TypeLOC)}},
 		Config{Strategy: Redact, CustomReplacers: replacers})
-	if _, err := locAnon.Anonymize(ctx, second, WithSession(session), WithReversibleSecrets()); err != nil {
+	result, err := locAnon.Anonymize(ctx, second, WithSession(session), WithReversibleSecrets())
+	if err != nil {
 		t.Fatalf("Anonymize: %v", err)
+	}
+	// Le lieu a la forme d'un secret de la session : Result.Entities la masque.
+	for _, e := range result.Entities {
+		if e.Text == "Jupiter" {
+			t.Errorf("l'entité %s porte la valeur d'un secret de la session dans Result.Entities", e.Type)
+		}
 	}
 	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
 		t.Errorf("state = version %d, secrets %v ; want the secret kept", st.Version, st.Secrets)
