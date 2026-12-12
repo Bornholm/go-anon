@@ -257,9 +257,10 @@ func TestReversibleSecrets_RedactKeepsCustomReplacer(t *testing.T) {
 // Une occurrence du secret restée en clair est qualifiée par son type.
 func TestReversibleSecrets_LeakKeepsItsType(t *testing.T) {
 	original := "clé " + fakeGitHubToken + " et " + fakeGitHubToken
-	// Le recognizer ne voit que la première occurrence.
+	// Le recognizer ne voit que la première occurrence, et aucune passe ne
+	// rattrape la seconde.
 	entities := []ner.Entity{spanEntity(original, fakeGitHubToken, ner.TypeAPIKey)}
-	anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace})
+	anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, Passes: []AnonymizePass{}})
 	_, err := anon.Anonymize(context.Background(), original, WithReversibleSecrets(), WithStrictVerification())
 	var verr *VerificationError
 	if !errors.As(err, &verr) {
@@ -269,5 +270,81 @@ func TestReversibleSecrets_LeakKeepsItsType(t *testing.T) {
 		if leak.Kind == LeakKnownEntity && leak.Type != ner.TypeAPIKey {
 			t.Errorf("fuite %+v : type %q, want %q", leak, leak.Type, ner.TypeAPIKey)
 		}
+	}
+}
+
+// ConsistencyPass rattrape une occurrence exacte d'un secret que le recognizer
+// a manquée, jamais une variante de casse, qui est une autre valeur.
+func TestReversibleSecrets_ConsistencyPassMatchesExactly(t *testing.T) {
+	original := "PASSWORD=Secret123 puis Secret123 puis secret123"
+	entities := []ner.Entity{spanEntity(original, "Secret123", ner.TypeSecret)}
+	anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: true})
+	result, err := anon.Anonymize(context.Background(), original, WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if strings.Contains(result.Text, "Secret123") {
+		t.Errorf("l'occurrence exacte manquée subsiste : %q", result.Text)
+	}
+	if !strings.Contains(result.Text, "secret123") {
+		t.Errorf("la variante de casse a été remplacée : %q", result.Text)
+	}
+	restored, err := Deanonymize(result.Text, result.Mapping)
+	if err != nil || restored != original {
+		t.Errorf("round-trip = %q (%v), want %q", restored, err, original)
+	}
+}
+
+// Un secret confié à un CustomReplacer, dont le placeholder ne dit pas le type,
+// reste hors du cache flou d'une session restaurée : une entité ordinaire égale
+// à la casse près ne reçoit pas son placeholder et n'écrase pas sa valeur.
+func TestReversibleSecrets_RestoredSessionKnowsItsSecrets(t *testing.T) {
+	ctx := context.Background()
+	replacers := map[ner.EntityType]ReplacerFunc{
+		ner.TypeSecret: func(_ ner.Entity, i int) string { return "<SECRET_" + string(rune('0'+i)) + ">" },
+	}
+	first := "PASSWORD=Jupiter"
+	secretAnon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(first, "Jupiter", ner.TypeSecret)}},
+		Config{Strategy: TagReplace, ConsistentMap: true, CustomReplacers: replacers})
+	session := NewSession()
+	if _, err := secretAnon.Anonymize(ctx, first, WithSession(session), WithReversibleSecrets()); err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+
+	state := session.State()
+	if state.Version != SessionStateVersion || len(state.Secrets) != 1 || state.Secrets[0] != "Jupiter" {
+		t.Fatalf("state = version %d, secrets %v ; want version %d and the secret listed", state.Version, state.Secrets, SessionStateVersion)
+	}
+	restored, err := NewSessionFromState(state)
+	if err != nil {
+		t.Fatalf("NewSessionFromState: %v", err)
+	}
+
+	second := "Rendez-vous à jupiter."
+	locAnon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(second, "jupiter", ner.TypeLOC)}},
+		Config{Strategy: TagReplace, ConsistentMap: true})
+	result, err := locAnon.Anonymize(ctx, second, WithSession(restored), WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if placeholder := result.OriginalToPlaceholder["jupiter"]; strings.HasPrefix(placeholder, "<SECRET_") {
+		t.Errorf("le lieu a reçu le placeholder du secret : %q", placeholder)
+	}
+	if restored.Mapping["<SECRET_1>"] != "Jupiter" {
+		t.Errorf("la valeur du secret a été écrasée : %v", restored.Mapping)
+	}
+}
+
+// Un état sans secret reste en version 1, lisible par les versions
+// antérieures.
+func TestReversibleSecrets_StateWithoutSecretStaysVersion1(t *testing.T) {
+	original := "Jean Dupont"
+	anon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(original, "Jean Dupont", ner.TypePER)}}, Config{Strategy: TagReplace})
+	session := NewSession()
+	if _, err := anon.Anonymize(context.Background(), original, WithSession(session)); err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if st := session.State(); st.Version != 1 || st.Secrets != nil {
+		t.Errorf("state = version %d, secrets %v ; want version 1 and no secrets", st.Version, st.Secrets)
 	}
 }

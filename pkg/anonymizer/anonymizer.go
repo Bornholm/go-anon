@@ -218,6 +218,8 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		return assignOrder[i].Start < assignOrder[j].Start
 	})
 
+	// secretSurfaces retient les secrets mis au mapping, pour la session.
+	var secretSurfaces []string
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
 		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
@@ -258,6 +260,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 		result.Mapping[replacement] = ent.Text
 		result.OriginalToPlaceholder[ent.Text] = replacement
+		if secret {
+			secretSurfaces = append(secretSurfaces, ent.Text)
+		}
 	}
 
 	// Associer chaque entité à son replacement.
@@ -369,6 +374,12 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 		for k, v := range result.OriginalToPlaceholder {
 			params.session.OriginalToPlaceholder[strings.Clone(k)] = v
+		}
+		for _, secret := range secretSurfaces {
+			// Sous Redact, dropRedactedMappings a pu retirer l'entrée.
+			if _, kept := result.OriginalToPlaceholder[secret]; kept {
+				params.session.secrets[strings.Clone(secret)] = struct{}{}
+			}
 		}
 	}
 
@@ -501,13 +512,15 @@ func ConsistencyPass() AnonymizePass {
 		sort.Slice(sortedByType, func(i, j int) bool {
 			return typePriority(sortedByType[i].Type) > typePriority(sortedByType[j].Type)
 		})
+		// Un secret (WithReversibleSecrets) n'est rapproché que par sa forme
+		// exacte : une variante de casse est une autre valeur, que le
+		// remplacer par le placeholder ferait restituer fausse.
+		exactMap := make(map[string]string)
 		for _, ent := range sortedByType {
-			// Un secret n'est pas rapproché par la forme normalisée : une
-			// variante de casse est une autre valeur, que le remplacer par le
-			// placeholder ferait restituer fausse (WithReversibleSecrets). Les
-			// motifs qui détectent les secrets en trouvent toutes les
-			// occurrences exactes.
 			if ner.IsSecretType(ent.Type) {
+				if placeholder := result.OriginalToPlaceholder[ent.Text]; placeholder != "" {
+					exactMap[ent.Text] = placeholder
+				}
 				continue
 			}
 			placeholder := result.OriginalToPlaceholder[ent.Text]
@@ -570,16 +583,23 @@ func ConsistencyPass() AnonymizePass {
 		type canonicalEntry struct {
 			substr      string
 			placeholder string
+			exact       bool
 		}
-		canonical := make([]canonicalEntry, 0, len(canonicalMap))
+		canonical := make([]canonicalEntry, 0, len(canonicalMap)+len(exactMap))
 		for substr, placeholder := range canonicalMap {
-			canonical = append(canonical, canonicalEntry{substr, placeholder})
+			canonical = append(canonical, canonicalEntry{substr, placeholder, false})
+		}
+		for substr, placeholder := range exactMap {
+			canonical = append(canonical, canonicalEntry{substr, placeholder, true})
 		}
 		sort.Slice(canonical, func(i, j int) bool {
 			if len(canonical[i].substr) != len(canonical[j].substr) {
 				return len(canonical[i].substr) > len(canonical[j].substr)
 			}
-			return canonical[i].substr < canonical[j].substr
+			if canonical[i].substr != canonical[j].substr {
+				return canonical[i].substr < canonical[j].substr
+			}
+			return canonical[i].exact && !canonical[j].exact
 		})
 
 		text := result.Text
@@ -628,7 +648,11 @@ func ConsistencyPass() AnonymizePass {
 					continue
 				}
 				candidate := text[pos:end]
-				if normalizeForFuzzy(candidate) != entry.substr {
+				if entry.exact {
+					if candidate != entry.substr {
+						continue
+					}
+				} else if normalizeForFuzzy(candidate) != entry.substr {
 					continue
 				}
 				if !isWordBoundary(text, pos, end) {
@@ -822,18 +846,6 @@ func surfaceKey(t ner.EntityType, text string) string {
 		return text
 	}
 	return normalizeForFuzzy(text)
-}
-
-// isSecretPlaceholder indique si placeholder est celui d'un type secret,
-// d'après son libellé.
-func isSecretPlaceholder(placeholder string) bool {
-	for _, t := range []ner.EntityType{ner.TypeAPIKey, ner.TypeJWT, ner.TypeSecret} {
-		label := typeToLabel(t) + "_"
-		if strings.HasPrefix(placeholder, phOpen+label) || strings.HasPrefix(placeholder, "["+label) {
-			return true
-		}
-	}
-	return false
 }
 
 func typeToLabel(t ner.EntityType) string {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/bornholm/go-anon/pkg/ner"
 )
@@ -51,6 +52,11 @@ type Session struct {
 	Mapping               map[string]string // placeholder → original (cumulé)
 	OriginalToPlaceholder map[string]string // original → placeholder (cumulé)
 
+	// secrets retient les formes de surface des secrets du mapping
+	// (WithReversibleSecrets) : comparés octet pour octet, ils n'entrent jamais
+	// au cache flou, y compris quand une session restaurée le reconstruit.
+	secrets map[string]struct{}
+
 	// maxEntities borne le nombre d'entrées du mapping (0 = illimité). Au-delà,
 	// Anonymize échoue avec ErrSessionFull plutôt que de croître sans fin.
 	maxEntities int
@@ -89,6 +95,7 @@ func (s *Session) Close() {
 	s.consistentCache = nil
 	s.Mapping = nil
 	s.OriginalToPlaceholder = nil
+	s.secrets = nil
 	s.closed = true
 }
 
@@ -99,6 +106,7 @@ func NewSession() *Session {
 		nonce:                 newNonce(),
 		Mapping:               make(map[string]string),
 		OriginalToPlaceholder: make(map[string]string),
+		secrets:               make(map[string]struct{}),
 	}
 }
 
@@ -112,8 +120,13 @@ func (s *Session) Nonce() string {
 	return s.nonce
 }
 
-// SessionStateVersion versionne le format d'échange de SessionState.
-const SessionStateVersion = 1
+// SessionStateVersion versionne le format d'échange de SessionState. La
+// version 2 ajoute Secrets ; un état qui n'en porte aucun reste en version 1,
+// lisible par les versions antérieures.
+const SessionStateVersion = 2
+
+// sessionStateVersionWithoutSecrets est la version d'un état sans secret.
+const sessionStateVersionWithoutSecrets = 1
 
 // SessionState est la projection sérialisable d'une Session.
 //
@@ -127,6 +140,11 @@ type SessionState struct {
 	Counters              map[ner.EntityType]int `json:"counters"`
 	Mapping               map[string]string      `json:"mapping"`
 	OriginalToPlaceholder map[string]string      `json:"original_to_placeholder"`
+	// Secrets liste, triées, les formes de surface du mapping qui sont des
+	// secrets (WithReversibleSecrets). Un état qui en porte est en version 2 :
+	// une version antérieure le refuse plutôt que de mettre ces secrets au
+	// cache flou.
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // State projette la session dans sa forme sérialisable. Les maps sont copiées :
@@ -142,6 +160,11 @@ func (s *Session) State() SessionState {
 	maps.Copy(st.Counters, s.counters)
 	maps.Copy(st.Mapping, s.Mapping)
 	maps.Copy(st.OriginalToPlaceholder, s.OriginalToPlaceholder)
+	if len(s.secrets) > 0 {
+		st.Secrets = slices.Sorted(maps.Keys(s.secrets))
+	} else {
+		st.Version = sessionStateVersionWithoutSecrets
+	}
 	return st
 }
 
@@ -162,10 +185,13 @@ func NewSessionFromState(st SessionState) (*Session, error) {
 	maps.Copy(s.counters, st.Counters)
 	maps.Copy(s.Mapping, st.Mapping)
 	maps.Copy(s.OriginalToPlaceholder, st.OriginalToPlaceholder)
+	for _, secret := range st.Secrets {
+		s.secrets[secret] = struct{}{}
+	}
 	for original, placeholder := range st.OriginalToPlaceholder {
 		// Un secret (WithReversibleSecrets) n'entre pas au cache flou :
 		// Anonymize le retrouve par sa forme exacte dans OriginalToPlaceholder.
-		if isSecretPlaceholder(placeholder) {
+		if _, secret := s.secrets[original]; secret {
 			continue
 		}
 		s.consistentCache[normalizeForFuzzy(original)] = placeholder
