@@ -65,11 +65,17 @@ placeholder de la stratégie (`⟦API_KEY_1_nonce⟧` sous `tag`), entre dans
 
 - **Ce qui ne change pas.** Le destinataire du texte anonymisé ne voit pas le
   secret, et `Result.Entities` masque toujours sa forme de surface.
-- **Ce qui change.** La valeur du secret vit dans le mapping : dans la
-  `Session` et dans tout `SessionState` sérialisé. Une table de
+- **Ce qui change.** La valeur du secret vit en clair dans le mapping : dans
+  `Result.Mapping` et `Result.OriginalToPlaceholder`, dans la `Session`, dans
+  tout `SessionState` sérialisé, et dans tout ce que l'appelant en sérialise
+  ou en journalise. Une table de
   ré-identification conservée devient un coffre à secrets, à protéger comme
   tel. Deux occurrences d'un même secret partagent aussi un placeholder, donc
   se laissent relier.
+- **Comparaison exacte.** Un secret est comparé octet pour octet, jamais par
+  le rapprochement flou des autres entités (casse, espaces de bord) : deux
+  mots de passe égaux à la casse près reçoivent deux placeholders et
+  reviennent chacun tel quel.
 - **Selon la stratégie.** Sous `redact`, un secret est caviardé comme le reste
   et l'option ne rend rien réversible. Sous `hash`, il reçoit un digest HMAC
   comme toute entité.

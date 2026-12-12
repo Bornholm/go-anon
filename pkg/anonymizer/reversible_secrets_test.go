@@ -127,3 +127,136 @@ func TestReversibleSecrets_OffByDefault(t *testing.T) {
 		t.Errorf("le marqueur irréversible doit rester hors du contrôle de complétude : %v", err)
 	}
 }
+
+// Le round-trip vaut sous chaque stratégie réversible, avec et sans cache de
+// cohérence, avec et sans index dérivé : la valeur revient octet pour octet.
+func TestReversibleSecrets_RoundTripAcrossStrategies(t *testing.T) {
+	original := "token = " + fakeGitHubToken + " ; Jean Dupont ; encore " + fakeGitHubToken
+	for _, tc := range []struct {
+		name   string
+		config Config
+		opts   []AnonymizeOption
+	}{
+		{"TagReplace", Config{Strategy: TagReplace}, nil},
+		{"TagReplace consistent", Config{Strategy: TagReplace, ConsistentMap: true}, nil},
+		{"Consistent keyed", Config{Strategy: Consistent, ConsistentMap: true}, []AnonymizeOption{WithIndexKey(testHashKey)}},
+		{"Hash", Config{Strategy: Hash}, []AnonymizeOption{WithHashKey(testHashKey)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := strings.Index(original, fakeGitHubToken)
+			entities := []ner.Entity{
+				spanEntity(original, fakeGitHubToken, ner.TypeAPIKey),
+				spanEntity(original, "Jean Dupont", ner.TypePER),
+				spanEntityAfter(original, fakeGitHubToken, first+1, ner.TypeAPIKey),
+			}
+			anon := New(&mockRecognizer{entities: entities}, tc.config)
+			opts := append([]AnonymizeOption{WithSession(NewSession()), WithReversibleSecrets()}, tc.opts...)
+			result, err := anon.Anonymize(context.Background(), original, opts...)
+			if err != nil {
+				t.Fatalf("Anonymize: %v", err)
+			}
+			if strings.Contains(result.Text, fakeGitHubToken) {
+				t.Fatalf("le secret subsiste : %q", result.Text)
+			}
+			restored, err := Deanonymize(result.Text, result.Mapping)
+			if err != nil {
+				t.Fatalf("Deanonymize: %v", err)
+			}
+			if restored != original {
+				t.Errorf("round-trip = %q, want %q", restored, original)
+			}
+		})
+	}
+}
+
+// Deux secrets égaux à la casse près sont deux valeurs : chacun son
+// placeholder, et chacun revient tel quel, y compris d'un appel à l'autre sur
+// une session restaurée.
+func TestReversibleSecrets_CaseVariantsStayDistinct(t *testing.T) {
+	const upper, lower = "PASSWORD=Secret123", "PASSWORD=secret123"
+	original := upper + "\n" + lower + "\n"
+	for _, tc := range []struct {
+		name string
+		opts []AnonymizeOption
+	}{
+		{"sequential", nil},
+		{"keyed", []AnonymizeOption{WithIndexKey(testHashKey)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entities := []ner.Entity{
+				spanEntity(original, "Secret123", ner.TypeSecret),
+				spanEntity(original, "secret123", ner.TypeSecret),
+			}
+			anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: true, Passes: []AnonymizePass{ConsistencyPass()}})
+			session := NewSession()
+			opts := append([]AnonymizeOption{WithSession(session), WithReversibleSecrets()}, tc.opts...)
+			result, err := anon.Anonymize(context.Background(), original, opts...)
+			if err != nil {
+				t.Fatalf("Anonymize: %v", err)
+			}
+			if result.OriginalToPlaceholder["Secret123"] == result.OriginalToPlaceholder["secret123"] {
+				t.Fatalf("les deux secrets partagent un placeholder : %v", result.OriginalToPlaceholder)
+			}
+			restored, err := Deanonymize(result.Text, result.Mapping)
+			if err != nil || restored != original {
+				t.Fatalf("round-trip = %q (%v), want %q", restored, err, original)
+			}
+
+			restoredSession, err := NewSessionFromState(session.State())
+			if err != nil {
+				t.Fatalf("NewSessionFromState: %v", err)
+			}
+			opts = append([]AnonymizeOption{WithSession(restoredSession), WithReversibleSecrets()}, tc.opts...)
+			again, err := anon.Anonymize(context.Background(), original, opts...)
+			if err != nil {
+				t.Fatalf("Anonymize: %v", err)
+			}
+			if again.Text != result.Text {
+				t.Errorf("placeholders instables : %q puis %q", result.Text, again.Text)
+			}
+		})
+	}
+}
+
+// Sous Redact, un secret confié à un CustomReplacer garde son entrée de
+// mapping, comme tout type à CustomReplacer : le placeholder est celui de
+// l'appelant.
+func TestReversibleSecrets_RedactKeepsCustomReplacer(t *testing.T) {
+	original := "clé " + fakeGitHubToken + " fin."
+	entities := []ner.Entity{spanEntity(original, fakeGitHubToken, ner.TypeAPIKey)}
+	anon := New(&mockRecognizer{entities: entities}, Config{
+		Strategy: Redact,
+		CustomReplacers: map[ner.EntityType]ReplacerFunc{
+			ner.TypeAPIKey: func(_ ner.Entity, i int) string { return "<CLE_" + string(rune('0'+i)) + ">" },
+		},
+	})
+	result, err := anon.Anonymize(context.Background(), original, WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	restored, err := Deanonymize(result.Text, result.Mapping)
+	if err != nil || restored != original {
+		t.Errorf("round-trip = %q (%v), want %q", restored, err, original)
+	}
+	if result.Entities[0].Text == fakeGitHubToken {
+		t.Error("la forme de surface du secret est exposée dans Result.Entities")
+	}
+}
+
+// Une occurrence du secret restée en clair est qualifiée par son type.
+func TestReversibleSecrets_LeakKeepsItsType(t *testing.T) {
+	original := "clé " + fakeGitHubToken + " et " + fakeGitHubToken
+	// Le recognizer ne voit que la première occurrence.
+	entities := []ner.Entity{spanEntity(original, fakeGitHubToken, ner.TypeAPIKey)}
+	anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace})
+	_, err := anon.Anonymize(context.Background(), original, WithReversibleSecrets(), WithStrictVerification())
+	var verr *VerificationError
+	if !errors.As(err, &verr) {
+		t.Fatalf("err = %v, want une VerificationError", err)
+	}
+	for _, leak := range verr.Report.Leaks {
+		if leak.Kind == LeakKnownEntity && leak.Type != ner.TypeAPIKey {
+			t.Errorf("fuite %+v : type %q, want %q", leak, leak.Type, ner.TypeAPIKey)
+		}
+	}
+}

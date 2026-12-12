@@ -22,7 +22,8 @@ Sont particulièrement dans le périmètre :
 - **fuite de formes de surface** : une entité détectée qui reparaît en clair dans
   la sortie (le mode strict, `WithStrictVerification`, doit l'empêcher) ;
 - **fuite via le mapping** : un secret (clé d'API, JWT) qui entre dans une table
-  de ré-identification (cf. `ner.IsSecretType`) ;
+  de ré-identification (cf. `ner.IsSecretType`) sans que l'appelant l'ait
+  demandé par `WithReversibleSecrets` ;
 - **fuite hors du texte visible** : PII dans les métadonnées, commentaires ou
   révisions d'un document (cf. `docprocessor.Sanitizer`) ;
 - **fuite dans les logs ou les erreurs** : contenu utilisateur (`ent.Text`, corps

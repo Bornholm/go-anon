@@ -163,6 +163,11 @@ func NewSessionFromState(st SessionState) (*Session, error) {
 	maps.Copy(s.Mapping, st.Mapping)
 	maps.Copy(s.OriginalToPlaceholder, st.OriginalToPlaceholder)
 	for original, placeholder := range st.OriginalToPlaceholder {
+		// Un secret (WithReversibleSecrets) n'entre pas au cache flou :
+		// Anonymize le retrouve par sa forme exacte dans OriginalToPlaceholder.
+		if isSecretPlaceholder(placeholder) {
+			continue
+		}
 		s.consistentCache[normalizeForFuzzy(original)] = placeholder
 	}
 	return s, nil
@@ -216,9 +221,13 @@ func WithExposeSecrets(expose bool) AnonymizeOption {
 // porter la valeur d'origine, typiquement un agent qui lit un fichier puis le
 // réécrit : sans cette option, le marqueur remplace le secret dans le fichier.
 //
-// Le modèle de menace change : la valeur du secret vit dans le mapping, donc
-// dans la Session et dans tout SessionState sérialisé, au même titre qu'un nom.
-// Le destinataire du texte anonymisé ne la voit toujours pas. Sous Redact, un
+// Le modèle de menace change : la valeur du secret vit dans le mapping, en
+// clair, au même titre qu'un nom : dans Result.Mapping et
+// Result.OriginalToPlaceholder, dans la Session, dans tout SessionState
+// sérialisé, et dans tout ce que l'appelant en sérialise ou en journalise. Le
+// destinataire du texte anonymisé ne la voit toujours pas. Un secret est
+// comparé octet pour octet, jamais par le rapprochement flou des autres
+// entités : deux valeurs égales à la casse près restent distinctes. Sous Redact, un
 // secret est caviardé comme le reste et reste irréversible ; sous Hash, il
 // reçoit un digest HMAC comme toute entité. Result.Entities continue de masquer
 // sa forme de surface, sauf WithExposeSecrets(true).
