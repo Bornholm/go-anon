@@ -232,6 +232,14 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	// placeholder d'un secret : la passe d'association les lit par leur forme
 	// exacte, pas par le cache flou.
 	sharedWithSecret := make(map[string]bool)
+	// Formes des secrets réversibles de l'appel, connues avant la boucle :
+	// typePriority traite les entités ordinaires d'abord, et une forme de
+	// secret ne doit jamais toucher le cache flou, même avant son secret.
+	for _, ent := range entities {
+		if ner.IsSecretType(ent.Type) && a.reversibleSecret(ent, params) {
+			secrets[ent.Text] = true
+		}
+	}
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
 		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
@@ -242,6 +250,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 
 		var replacement string
+		// exact : la forme est celle d'un secret, ni lue ni écrite au cache
+		// flou.
+		exact := secret
 		switch {
 		case secret:
 			// Un secret est comparé octet pour octet, jamais par le
@@ -256,15 +267,15 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			secrets[ent.Text] = true
 		default:
 			// Une forme d'un secret, de cet appel ou de la session, reste
-			// exacte : l'entité ordinaire reprend le placeholder du secret par
-			// la forme exacte, avant le cache flou, qu'une variante de casse a
-			// pu remplir et qui ferait restituer la variante, et sans y écrire.
+			// exacte : l'entité ordinaire reprend le placeholder de la forme
+			// exacte, ou en tire un que le secret reprendra, sans lire ni
+			// écrire le cache flou, qu'une variante de casse a pu remplir et
+			// qui ferait restituer la variante.
 			if secrets[ent.Text] || params.session.hasSecret(ent.Text) {
-				if placeholder, known := knownPlaceholder(ent.Text, result, params); known {
-					replacement = placeholder
-					sharedWithSecret[ent.Text] = true
-					break
-				}
+				replacement, _ = knownPlaceholder(ent.Text, result, params)
+				sharedWithSecret[ent.Text] = true
+				exact = true
+				break
 			}
 			if useConsistentCache {
 				if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
@@ -281,7 +292,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			if err != nil {
 				return nil, err
 			}
-			if useConsistentCache && !secret {
+			if useConsistentCache && !exact {
 				// Clé clonée : normalizeForFuzzy peut renvoyer une sous-chaîne du
 				// texte source (via TrimSpace), à ne pas retenir dans la session.
 				consistentCache[strings.Clone(normalizeForFuzzy(ent.Text))] = replacement

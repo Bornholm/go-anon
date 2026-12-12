@@ -575,3 +575,36 @@ func TestReversibleSecrets_ConsistencyPassKeepsASharedSurfaceExact(t *testing.T)
 	second := "Au lieu-dit Secret123, pas secret123."
 	check(second, []ner.Entity{spanEntity(second, "Secret123", ner.TypeLOC)})
 }
+
+// Une entité ordinaire traitée avant le secret de même forme (typePriority)
+// n'écrit pas la forme au cache flou : une variante de casse ordinaire d'un
+// appel suivant reçoit son propre placeholder, et les deux valeurs reviennent.
+func TestReversibleSecrets_OrdinaryBeforeItsSecretLeavesTheFuzzyCacheAlone(t *testing.T) {
+	ctx := context.Background()
+	session := NewSession()
+	first := "Lieu-dit Secret123, PASSWORD=Secret123."
+	anon := New(&mockRecognizer{entities: []ner.Entity{
+		spanEntity(first, "Secret123", ner.TypeLOC),
+		spanEntityAfter(first, "Secret123", strings.Index(first, "PASSWORD"), ner.TypeSecret),
+	}}, Config{Strategy: TagReplace, ConsistentMap: true, Passes: []AnonymizePass{}})
+	firstResult, err := anon.Anonymize(ctx, first, WithSession(session), WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	second := "Lieu-dit secret123."
+	anon = New(&mockRecognizer{entities: []ner.Entity{spanEntity(second, "secret123", ner.TypeLOC)}},
+		Config{Strategy: TagReplace, ConsistentMap: true, Passes: []AnonymizePass{}})
+	secondResult, err := anon.Anonymize(ctx, second, WithSession(session), WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if secondResult.OriginalToPlaceholder["secret123"] == firstResult.OriginalToPlaceholder["Secret123"] {
+		t.Errorf("la variante a reçu le placeholder du secret %q", firstResult.OriginalToPlaceholder["Secret123"])
+	}
+	for text, res := range map[string]*Result{first: firstResult, second: secondResult} {
+		restored, err := Deanonymize(res.Text, session.Mapping)
+		if err != nil || restored != text {
+			t.Errorf("round-trip = %q (%v), want %q", restored, err, text)
+		}
+	}
+}
