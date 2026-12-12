@@ -268,6 +268,11 @@ func WithExposeSecrets(expose bool) AnonymizeOption {
 // un CustomReplacer, dont Redact conserve le mapping ; sous Hash, il
 // reçoit un digest HMAC comme toute entité. Result.Entities continue de masquer
 // sa forme de surface, sauf WithExposeSecrets(true).
+//
+// Les passes ne voient que l'appel courant : un secret connu d'un appel
+// antérieur de la session et manqué par le recognizer reste en clair. Sur un
+// document traité en plusieurs segments, coupler l'option à
+// WithStrictVerification, qui refuse alors l'appel.
 func WithReversibleSecrets() AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.reversibleSecrets = true
