@@ -348,3 +348,26 @@ func TestReversibleSecrets_StateWithoutSecretStaysVersion1(t *testing.T) {
 		t.Errorf("state = version %d, secrets %v ; want version 1 and no secrets", st.Version, st.Secrets)
 	}
 }
+
+// Une forme déjà mise au mapping par une entité ordinaire garde son
+// placeholder sous un secret de même forme, sans être marquée secrète.
+func TestReversibleSecrets_SurfaceOfAnOrdinaryEntityIsNotMarkedSecret(t *testing.T) {
+	original := "Rendez-vous à Jupiter.\nPASSWORD=Jupiter\n"
+	entities := []ner.Entity{
+		spanEntity(original, "Jupiter", ner.TypeLOC),
+		spanEntityAfter(original, "Jupiter", strings.Index(original, "=")+1, ner.TypeSecret),
+	}
+	anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: true})
+	session := NewSession()
+	result, err := anon.Anonymize(context.Background(), original, WithSession(session), WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	restored, err := Deanonymize(result.Text, result.Mapping)
+	if err != nil || restored != original {
+		t.Errorf("round-trip = %q (%v), want %q", restored, err, original)
+	}
+	if st := session.State(); st.Version != 1 || st.Secrets != nil {
+		t.Errorf("state = version %d, secrets %v ; want the surface left ordinary", st.Version, st.Secrets)
+	}
+}

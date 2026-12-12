@@ -65,6 +65,16 @@ type Session struct {
 	closed bool
 }
 
+// hasSecret indique si text est un secret du mapping de la session. Sûr sur
+// une session nil.
+func (s *Session) hasSecret(text string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.secrets[text]
+	return ok
+}
+
 // ErrSessionClosed signale l'usage d'une session déjà libérée par Close().
 var ErrSessionClosed = errors.New("anonymizer: session fermée")
 
@@ -254,7 +264,8 @@ func WithExposeSecrets(expose bool) AnonymizeOption {
 // destinataire du texte anonymisé ne la voit toujours pas. Un secret est
 // comparé octet pour octet, jamais par le rapprochement flou des autres
 // entités : deux valeurs égales à la casse près restent distinctes. Sous Redact, un
-// secret est caviardé comme le reste et reste irréversible ; sous Hash, il
+// secret est caviardé comme le reste et reste irréversible, sauf si son type a
+// un CustomReplacer, dont Redact conserve le mapping ; sous Hash, il
 // reçoit un digest HMAC comme toute entité. Result.Entities continue de masquer
 // sa forme de surface, sauf WithExposeSecrets(true).
 func WithReversibleSecrets() AnonymizeOption {

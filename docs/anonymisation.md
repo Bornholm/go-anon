@@ -75,14 +75,17 @@ placeholder de la stratégie (`⟦API_KEY_1_nonce⟧` sous `tag`), entre dans
 - **Comparaison exacte.** Un secret est comparé octet pour octet, jamais par
   le rapprochement flou des autres entités (casse, espaces de bord) : deux
   mots de passe égaux à la casse près reçoivent deux placeholders et
-  reviennent chacun tel quel. La passe de cohérence rattrape une occurrence
-  exacte manquée, jamais une variante. Une `Session` retient lesquelles de ses
+  reviennent chacun tel quel. La passe de cohérence rattrape, dans le texte de
+  l'appel, une occurrence exacte d'un secret de cet appel, jamais une
+  variante. Une `Session` retient lesquelles de ses
   entrées sont des secrets, et son `SessionState` les liste dans `Secrets` :
   un état qui en porte passe en version 2, qu'une version antérieure de la
   bibliothèque refuse au lieu de mêler ces secrets au rapprochement flou. Un
   état sans secret reste en version 1.
 - **Selon la stratégie.** Sous `redact`, un secret est caviardé comme le reste
-  et l'option ne rend rien réversible. Sous `hash`, il reçoit un digest HMAC
+  et l'option ne le rend pas réversible, sauf si son type a un
+  `CustomReplacer` : `redact` conserve alors son entrée de mapping, comme pour
+  tout type à `CustomReplacer`. Sous `hash`, il reçoit un digest HMAC
   comme toute entité.
 
 ## Placeholders

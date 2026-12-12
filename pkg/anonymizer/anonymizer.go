@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -237,7 +238,15 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			// près sont deux valeurs à restituer chacune. Retrouvé par sa forme
 			// exacte quel que soit ConsistentMap : une seconde entrée de mapping
 			// dupliquerait sa valeur sous un placeholder absent du texte.
-			replacement = knownPlaceholder(ent.Text, result, params)
+			//
+			// Une forme déjà mise au mapping par une entité ordinaire garde son
+			// placeholder, faute de pouvoir en porter deux, mais n'est pas
+			// marquée secrète : elle n'est pas comparée octet pour octet.
+			var known bool
+			replacement, known = knownPlaceholder(ent.Text, result, params)
+			if !known || slices.Contains(secretSurfaces, ent.Text) || params.session.hasSecret(ent.Text) {
+				secretSurfaces = append(secretSurfaces, ent.Text)
+			}
 		case useConsistentCache:
 			if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
 				replacement = cached
@@ -260,9 +269,6 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 		result.Mapping[replacement] = ent.Text
 		result.OriginalToPlaceholder[ent.Text] = replacement
-		if secret {
-			secretSurfaces = append(secretSurfaces, ent.Text)
-		}
 	}
 
 	// Associer chaque entité à son replacement.
@@ -828,15 +834,16 @@ func isWordBoundary(text string, start, end int) bool {
 }
 
 // knownPlaceholder retourne le placeholder déjà attribué à la forme de surface
-// exacte text, dans cet appel ou dans la session, ou "" s'il n'y en a pas.
-func knownPlaceholder(text string, result *Result, params *anonymizeParams) string {
+// exacte text, dans cet appel ou dans la session, et s'il y en a un.
+func knownPlaceholder(text string, result *Result, params *anonymizeParams) (string, bool) {
 	if placeholder, ok := result.OriginalToPlaceholder[text]; ok {
-		return placeholder
+		return placeholder, true
 	}
 	if params.session != nil {
-		return params.session.OriginalToPlaceholder[text]
+		placeholder, ok := params.session.OriginalToPlaceholder[text]
+		return placeholder, ok
 	}
-	return ""
+	return "", false
 }
 
 // surfaceKey est la forme sous laquelle une entité est comparée à une autre :
