@@ -371,3 +371,33 @@ func TestReversibleSecrets_SurfaceOfAnOrdinaryEntityIsNotMarkedSecret(t *testing
 		t.Errorf("state = version %d, secrets %v ; want the surface left ordinary", st.Version, st.Secrets)
 	}
 }
+
+// Un secret qui précède une entité ordinaire de même forme et de même priorité
+// (EMAIL) partage son placeholder, sans seconde entrée de mapping, et la forme
+// reste ordinaire.
+func TestReversibleSecrets_SecretBeforeAnOrdinaryEntityOfTheSameForm(t *testing.T) {
+	const email = "jean@example.com"
+	original := "PASSWORD=" + email + "\nÉcrire à " + email + "\n"
+	entities := []ner.Entity{
+		spanEntity(original, email, ner.TypeSecret),
+		spanEntityAfter(original, email, strings.Index(original, "\n"), ner.TypeEMAIL),
+	}
+	for _, consistent := range []bool{true, false} {
+		anon := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: consistent})
+		session := NewSession()
+		result, err := anon.Anonymize(context.Background(), original, WithSession(session), WithReversibleSecrets())
+		if err != nil {
+			t.Fatalf("Anonymize: %v", err)
+		}
+		restored, err := Deanonymize(result.Text, result.Mapping)
+		if err != nil || restored != original {
+			t.Errorf("consistent=%v: round-trip = %q (%v), want %q", consistent, restored, err, original)
+		}
+		if len(result.Mapping) != 1 {
+			t.Errorf("consistent=%v: mapping = %v, want a single entry", consistent, result.Mapping)
+		}
+		if st := session.State(); st.Version != 1 || st.Secrets != nil {
+			t.Errorf("consistent=%v: state = version %d, secrets %v ; want the surface left ordinary", consistent, st.Version, st.Secrets)
+		}
+	}
+}

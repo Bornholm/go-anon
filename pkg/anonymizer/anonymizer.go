@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -219,8 +218,13 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		return assignOrder[i].Start < assignOrder[j].Start
 	})
 
-	// secretSurfaces retient les secrets mis au mapping, pour la session.
-	var secretSurfaces []string
+	// secrets retient les formes des secrets mis au mapping par cet appel, et
+	// ordinary celles qu'y met une entité ordinaire. Une forme des deux à la
+	// fois n'a qu'un placeholder et n'est pas marquée secrète : elle n'est pas
+	// comparée octet pour octet. Décidé après la boucle, l'ordre de traitement
+	// des entités n'y change rien.
+	secrets := make(map[string]bool)
+	ordinary := make(map[string]bool)
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
 		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
@@ -239,17 +243,26 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			// exacte quel que soit ConsistentMap : une seconde entrée de mapping
 			// dupliquerait sa valeur sous un placeholder absent du texte.
 			//
-			// Une forme déjà mise au mapping par une entité ordinaire garde son
-			// placeholder, faute de pouvoir en porter deux, mais n'est pas
-			// marquée secrète : elle n'est pas comparée octet pour octet.
+			// Une forme qu'une entité ordinaire a mise au mapping, dans cet
+			// appel ou dans la session, garde son placeholder et reste
+			// ordinaire.
 			var known bool
 			replacement, known = knownPlaceholder(ent.Text, result, params)
-			if !known || slices.Contains(secretSurfaces, ent.Text) || params.session.hasSecret(ent.Text) {
-				secretSurfaces = append(secretSurfaces, ent.Text)
+			if !known || secrets[ent.Text] || params.session.hasSecret(ent.Text) {
+				secrets[ent.Text] = true
 			}
-		case useConsistentCache:
-			if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
-				replacement = cached
+		default:
+			ordinary[ent.Text] = true
+			if useConsistentCache {
+				if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
+					replacement = cached
+				}
+			}
+			// Un secret de même forme, traité plus tôt, l'a mise au mapping
+			// hors du cache flou : une seconde entrée dupliquerait la valeur
+			// sous un placeholder absent du texte.
+			if replacement == "" && secrets[ent.Text] {
+				replacement = result.OriginalToPlaceholder[ent.Text]
 			}
 		}
 		if replacement == "" {
@@ -381,7 +394,10 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		for k, v := range result.OriginalToPlaceholder {
 			params.session.OriginalToPlaceholder[strings.Clone(k)] = v
 		}
-		for _, secret := range secretSurfaces {
+		for secret := range secrets {
+			if ordinary[secret] {
+				continue
+			}
 			// Sous Redact, dropRedactedMappings a pu retirer l'entrée.
 			if _, kept := result.OriginalToPlaceholder[secret]; kept {
 				params.session.secrets[strings.Clone(secret)] = struct{}{}
