@@ -165,6 +165,17 @@ func TestReversibleSecrets_RoundTripAcrossStrategies(t *testing.T) {
 			if restored != original {
 				t.Errorf("round-trip = %q, want %q", restored, original)
 			}
+			// Un seul placeholder pour les deux occurrences, et pas d'entrée
+			// orpheline qui dupliquerait la valeur.
+			var secretEntries int
+			for _, value := range result.Mapping {
+				if value == fakeGitHubToken {
+					secretEntries++
+				}
+			}
+			if secretEntries != 1 {
+				t.Errorf("le secret occupe %d entrées de mapping, want 1 : %v", secretEntries, result.Mapping)
+			}
 		})
 	}
 }

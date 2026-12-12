@@ -228,13 +228,16 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 
 		var replacement string
-		if useConsistentCache {
-			if secret {
-				// Un secret est comparé octet pour octet, jamais par le
-				// rapprochement flou du cache : deux mots de passe égaux à la
-				// casse près sont deux valeurs à restituer chacune.
-				replacement = knownPlaceholder(ent.Text, result, params)
-			} else if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
+		switch {
+		case secret:
+			// Un secret est comparé octet pour octet, jamais par le
+			// rapprochement flou du cache : deux mots de passe égaux à la casse
+			// près sont deux valeurs à restituer chacune. Retrouvé par sa forme
+			// exacte quel que soit ConsistentMap : une seconde entrée de mapping
+			// dupliquerait sa valeur sous un placeholder absent du texte.
+			replacement = knownPlaceholder(ent.Text, result, params)
+		case useConsistentCache:
+			if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
 				replacement = cached
 			}
 		}
