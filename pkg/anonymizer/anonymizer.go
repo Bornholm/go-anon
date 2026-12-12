@@ -376,7 +376,6 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		result.Entities = redactSecretEntities(result.Entities)
 	}
 
-
 	if params.session != nil {
 		// Plafond de rétention : projeter la taille finale du mapping avant
 		// d'écrire, pour refuser plutôt que de dépasser (croissance bornée).
