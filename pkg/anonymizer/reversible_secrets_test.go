@@ -662,3 +662,37 @@ func TestReversibleSecrets_RedactCustomReplacerWithASharedSurface(t *testing.T) 
 		t.Errorf("mapping = %v, want <SECRET_1> seul", result.Mapping)
 	}
 }
+
+// Deux variantes de casse ordinaires partagent un placeholder par le cache
+// flou ; deux secrets de ces formes reçoivent ensuite chacun le leur.
+func TestReversibleSecrets_SecretsAfterOrdinaryCaseVariants(t *testing.T) {
+	ctx := context.Background()
+	session := NewSession()
+	call := func(text, surface string, typ ner.EntityType) *Result {
+		t.Helper()
+		anon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(text, surface, typ)}},
+			Config{Strategy: TagReplace, ConsistentMap: true, Passes: []AnonymizePass{}})
+		result, err := anon.Anonymize(ctx, text, WithSession(session), WithReversibleSecrets())
+		if err != nil {
+			t.Fatalf("Anonymize: %v", err)
+		}
+		return result
+	}
+	call("Lieu-dit Secret123.", "Secret123", ner.TypeLOC)
+	call("Lieu-dit secret123.", "secret123", ner.TypeLOC)
+	lower := call("PASSWORD=secret123", "secret123", ner.TypeSecret)
+	upper := call("PASSWORD=Secret123", "Secret123", ner.TypeSecret)
+
+	if lower.OriginalToPlaceholder["secret123"] == upper.OriginalToPlaceholder["Secret123"] {
+		t.Errorf("les deux secrets partagent %q", upper.OriginalToPlaceholder["Secret123"])
+	}
+	for _, res := range []*Result{lower, upper} {
+		want := "PASSWORD=secret123"
+		if res == upper {
+			want = "PASSWORD=Secret123"
+		}
+		if restored, err := Deanonymize(res.Text, session.Mapping); err != nil || restored != want {
+			t.Errorf("round-trip = %q (%v), want %q", restored, err, want)
+		}
+	}
+}

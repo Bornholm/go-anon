@@ -912,16 +912,26 @@ func (a *Anonymizer) reversibleSecret(ent ner.Entity, params *anonymizeParams) b
 }
 
 // knownPlaceholder retourne le placeholder déjà attribué à la forme de surface
-// exacte text, dans cet appel ou dans la session, et s'il y en a un.
+// exacte text, dans cet appel ou dans la session, et s'il y en a un. Un
+// placeholder que le cache flou a depuis donné à une variante de casse, dont
+// la valeur au mapping n'est plus text, ne compte pas : le reprendre ferait
+// partager une entrée à deux valeurs.
 func knownPlaceholder(text string, result *Result, params *anonymizeParams) (string, bool) {
-	if placeholder, ok := result.OriginalToPlaceholder[text]; ok {
-		return placeholder, true
+	placeholder, ok := result.OriginalToPlaceholder[text]
+	if !ok && params.session != nil {
+		placeholder, ok = params.session.OriginalToPlaceholder[text]
 	}
-	if params.session != nil {
-		placeholder, ok := params.session.OriginalToPlaceholder[text]
-		return placeholder, ok
+	if !ok {
+		return "", false
 	}
-	return "", false
+	value, mapped := result.Mapping[placeholder]
+	if !mapped && params.session != nil {
+		value, mapped = params.session.Mapping[placeholder]
+	}
+	if !mapped || value != text {
+		return "", false
+	}
+	return placeholder, true
 }
 
 // surfaceKey est la forme sous laquelle une entité est comparée à une autre :
