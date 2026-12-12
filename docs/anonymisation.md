@@ -64,7 +64,8 @@ placeholder de la stratégie (`⟦API_KEY_1_nonce⟧` sous `tag`), entre dans
 `Mapping` et `OriginalToPlaceholder`, et `Deanonymize` le restaure.
 
 - **Ce qui ne change pas.** Le destinataire du texte anonymisé ne voit pas le
-  secret, et `Result.Entities` masque toujours sa forme de surface.
+  secret, et `Result.Entities` masque toujours sa forme de surface, y compris
+  dans une entité ordinaire de même forme.
 - **Ce qui change.** La valeur du secret vit en clair dans le mapping : dans
   `Result.Mapping` et `Result.OriginalToPlaceholder`, dans la `Session`, dans
   tout `SessionState` sérialisé, et dans tout ce que l'appelant en sérialise
@@ -82,8 +83,8 @@ placeholder de la stratégie (`⟦API_KEY_1_nonce⟧` sous `tag`), entre dans
   un état qui en porte passe en version 2, qu'une version antérieure de la
   bibliothèque refuse au lieu de mêler ces secrets au rapprochement flou. Un
   état sans secret reste en version 1.
-- **Selon la stratégie.** Sous `redact`, un secret est caviardé comme le reste
-  et l'option ne le rend pas réversible, sauf si son type a un
+- **Selon la stratégie.** Sous `redact`, l'option est sans effet : un secret
+  garde le marqueur fixe, hors du mapping, sauf si son type a un
   `CustomReplacer` : `redact` conserve alors son entrée de mapping, comme pour
   tout type à `CustomReplacer`. Sous `hash`, il reçoit un digest HMAC
   comme toute entité.

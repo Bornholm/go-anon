@@ -228,9 +228,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
 		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
-		// WithReversibleSecrets.
+		// WithReversibleSecrets (cf. reversibleSecret).
 		secret := ner.IsSecretType(ent.Type)
-		if secret && !params.reversibleSecrets {
+		if secret && !a.reversibleSecret(ent, params) {
 			continue
 		}
 
@@ -293,7 +293,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	entityReplacements := make([]string, len(entities))
 	for i, ent := range entities {
 		switch {
-		case ner.IsSecretType(ent.Type) && !params.reversibleSecrets:
+		case ner.IsSecretType(ent.Type) && !a.reversibleSecret(ent, params):
 			entityReplacements[i] = params.secretPlaceholder(ent.Type)
 		case a.config.Strategy == Redact && a.config.CustomReplacers[ent.Type] == nil:
 			// Un bloc tiré par occurrence : deux spans caviardés ne doivent pas se
@@ -376,6 +376,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		result.Entities = redactSecretEntities(result.Entities)
 	}
 
+
 	if params.session != nil {
 		// Plafond de rétention : projeter la taille finale du mapping avant
 		// d'écrire, pour refuser plutôt que de dépasser (croissance bornée).
@@ -402,7 +403,12 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		// Une forme qu'une entité ordinaire porte cesse d'être un secret de la
 		// session, y compris quand un appel antérieur l'y avait marquée.
 		for surface := range ordinary {
-			delete(params.session.secrets, surface)
+			// Seulement si l'entrée a survécu : sous Redact, dropRedactedMappings
+			// a pu la retirer, et un placeholder de secret d'un appel antérieur
+			// représente encore la forme dans la session.
+			if _, kept := result.OriginalToPlaceholder[surface]; kept {
+				delete(params.session.secrets, surface)
+			}
 		}
 		for secret := range secrets {
 			if ordinary[secret] {
@@ -506,22 +512,25 @@ func (a *Anonymizer) hashReplacement(ent ner.Entity, params *anonymizeParams) (s
 
 // redactSecretEntities remplace la forme de surface des entités secrètes par un
 // résumé sans contenu. La slice d'origine n'est copiée que si nécessaire.
+//
+// Toute entité dont la forme est celle d'un secret est masquée, quel que soit
+// son type : une entité ordinaire de même forme porterait sinon la valeur du
+// secret.
 func redactSecretEntities(entities []ner.Entity) []ner.Entity {
-	hasSecret := false
+	secretSurfaces := make(map[string]bool)
 	for _, e := range entities {
 		if ner.IsSecretType(e.Type) {
-			hasSecret = true
-			break
+			secretSurfaces[e.Text] = true
 		}
 	}
-	if !hasSecret {
+	if len(secretSurfaces) == 0 {
 		return entities
 	}
 
 	out := make([]ner.Entity, len(entities))
 	copy(out, entities)
 	for i := range out {
-		if ner.IsSecretType(out[i].Type) {
+		if secretSurfaces[out[i].Text] {
 			out[i].Text = fmt.Sprintf("[redacted %d bytes]", len(out[i].Text))
 		}
 	}
@@ -857,6 +866,21 @@ func isWordBoundary(text string, start, end int) bool {
 		}
 	}
 	return true
+}
+
+// reversibleSecret indique si le secret ent entre au mapping. Il faut
+// WithReversibleSecrets, et une stratégie qui le rende réversible : sous
+// Redact, seul un type à CustomReplacer l'est ; les autres secrets gardent le
+// marqueur fixe, et la passe de cohérence ne les voit pas.
+func (a *Anonymizer) reversibleSecret(ent ner.Entity, params *anonymizeParams) bool {
+	if !params.reversibleSecrets {
+		return false
+	}
+	if a.config.Strategy != Redact {
+		return true
+	}
+	_, custom := a.config.CustomReplacers[ent.Type]
+	return custom
 }
 
 // knownPlaceholder retourne le placeholder déjà attribué à la forme de surface

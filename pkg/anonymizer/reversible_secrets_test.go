@@ -404,6 +404,11 @@ func TestReversibleSecrets_SecretBeforeAnOrdinaryEntityOfTheSameForm(t *testing.
 		if len(result.Mapping) != 1 {
 			t.Errorf("consistent=%v: mapping = %v, want a single entry", consistent, result.Mapping)
 		}
+		for _, e := range result.Entities {
+			if e.Text == email {
+				t.Errorf("consistent=%v: l'entité %s porte la valeur du secret dans Result.Entities", consistent, e.Type)
+			}
+		}
 		if st := session.State(); st.Version != 1 || st.Secrets != nil {
 			t.Errorf("consistent=%v: state = version %d, secrets %v ; want the surface left ordinary", consistent, st.Version, st.Secrets)
 		}
@@ -439,5 +444,53 @@ func TestReversibleSecrets_OrdinaryEntityAfterASecretOfThePreviousCall(t *testin
 	}
 	if st := session.State(); st.Version != 1 || st.Secrets != nil {
 		t.Errorf("state = version %d, secrets %v ; want la forme redevenue ordinaire", st.Version, st.Secrets)
+	}
+}
+
+// Sous Redact sans CustomReplacer, l'option est sans effet : le marqueur fixe,
+// un mapping vide, et la passe de cohérence ne pose pas de placeholder typé
+// sur une occurrence manquée.
+func TestReversibleSecrets_RedactWithoutCustomReplacerIsInert(t *testing.T) {
+	original := "clé " + fakeGitHubToken + " et " + fakeGitHubToken
+	entities := []ner.Entity{spanEntity(original, fakeGitHubToken, ner.TypeAPIKey)}
+	anon := New(&mockRecognizer{entities: entities}, Config{Strategy: Redact})
+	result, err := anon.Anonymize(context.Background(), original, WithReversibleSecrets())
+	if err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if !strings.HasPrefix(result.Text, "clé "+phOpen+string(ner.TypeAPIKey)+redactedSuffix+phClose) {
+		t.Errorf("marqueur fixe attendu : %q", result.Text)
+	}
+	if strings.Contains(result.Text, typeToLabel(ner.TypeAPIKey)+"_1") {
+		t.Errorf("un placeholder typé a été posé : %q", result.Text)
+	}
+	if len(result.Mapping) != 0 {
+		t.Errorf("mapping = %v, want vide", result.Mapping)
+	}
+}
+
+// Sous Redact, une entité ordinaire dont l'entrée est retirée ne fait pas
+// perdre son statut à un secret de la session que représente encore le
+// placeholder d'un appel antérieur.
+func TestReversibleSecrets_RedactDroppedOrdinaryKeepsTheSecret(t *testing.T) {
+	ctx := context.Background()
+	replacers := map[ner.EntityType]ReplacerFunc{
+		ner.TypeSecret: func(_ ner.Entity, i int) string { return "<SECRET_" + string(rune('0'+i)) + ">" },
+	}
+	session := NewSession()
+	first := "PASSWORD=Jupiter"
+	anon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(first, "Jupiter", ner.TypeSecret)}},
+		Config{Strategy: Redact, CustomReplacers: replacers})
+	if _, err := anon.Anonymize(ctx, first, WithSession(session), WithReversibleSecrets()); err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	second := "Rendez-vous à Jupiter."
+	locAnon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(second, "Jupiter", ner.TypeLOC)}},
+		Config{Strategy: Redact, CustomReplacers: replacers})
+	if _, err := locAnon.Anonymize(ctx, second, WithSession(session), WithReversibleSecrets()); err != nil {
+		t.Fatalf("Anonymize: %v", err)
+	}
+	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+		t.Errorf("state = version %d, secrets %v ; want the secret kept", st.Version, st.Secrets)
 	}
 }

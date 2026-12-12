@@ -264,8 +264,8 @@ func WithExposeSecrets(expose bool) AnonymizeOption {
 // destinataire du texte anonymisé ne la voit toujours pas. Un secret est
 // comparé octet pour octet, jamais par le rapprochement flou des autres
 // entités : deux valeurs égales à la casse près restent distinctes. Sous Redact, un
-// secret est caviardé comme le reste et reste irréversible, sauf si son type a
-// un CustomReplacer, dont Redact conserve le mapping ; sous Hash, il
+// secret garde le marqueur fixe et reste irréversible, sauf si son type a un
+// CustomReplacer, dont Redact conserve le mapping ; sous Hash, il
 // reçoit un digest HMAC comme toute entité. Result.Entities continue de masquer
 // sa forme de surface, sauf WithExposeSecrets(true).
 //
