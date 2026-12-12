@@ -225,6 +225,10 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	// des entités n'y change rien.
 	secrets := make(map[string]bool)
 	ordinary := make(map[string]bool)
+	// sharedWithSecret retient les formes ordinaires qui ont repris le
+	// placeholder d'un secret : la passe d'association les lit par leur forme
+	// exacte, pas par le cache flou.
+	sharedWithSecret := make(map[string]bool)
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
 		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
@@ -253,20 +257,29 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			}
 		default:
 			ordinary[ent.Text] = true
-			if useConsistentCache {
-				if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
-					replacement = cached
-				}
-			}
 			// Un secret de même forme, traité plus tôt dans cet appel ou dans
 			// la session, l'a mise au mapping hors du cache flou : une seconde
 			// entrée dupliquerait la valeur sous un placeholder absent du
-			// texte. La forme devient ordinaire et entre au cache flou, où la
-			// passe d'association la lit.
-			if replacement == "" && (secrets[ent.Text] || params.session.hasSecret(ent.Text)) {
-				replacement, _ = knownPlaceholder(ent.Text, result, params)
-				if replacement != "" && useConsistentCache {
-					consistentCache[strings.Clone(normalizeForFuzzy(ent.Text))] = replacement
+			// texte. Repris par la forme exacte, avant le cache flou, qu'une
+			// variante de casse ordinaire a pu remplir : elle ferait restituer
+			// la variante. La forme devient ordinaire ; elle entre au cache
+			// flou si la clé est libre, pour les appels suivants.
+			if secrets[ent.Text] || params.session.hasSecret(ent.Text) {
+				if placeholder, known := knownPlaceholder(ent.Text, result, params); known {
+					replacement = placeholder
+					sharedWithSecret[ent.Text] = true
+					if useConsistentCache {
+						key := normalizeForFuzzy(ent.Text)
+						if _, taken := consistentCache[key]; !taken {
+							consistentCache[strings.Clone(key)] = replacement
+						}
+					}
+					break
+				}
+			}
+			if useConsistentCache {
+				if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
+					replacement = cached
 				}
 			}
 		}
@@ -303,7 +316,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 				return nil, err
 			}
 			entityReplacements[i] = block
-		case useConsistentCache && !ner.IsSecretType(ent.Type):
+		case useConsistentCache && !ner.IsSecretType(ent.Type) && !sharedWithSecret[ent.Text]:
 			entityReplacements[i] = consistentCache[normalizeForFuzzy(ent.Text)]
 		default:
 			entityReplacements[i] = result.OriginalToPlaceholder[ent.Text]
@@ -373,6 +386,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	// de l'entité retrouvée, et dropRedactedMappings retient les entités d'un
 	// CustomReplacer par leur forme de surface.
 	if !params.exposeSecrets {
+		// Sur l'état de session en entrée d'appel : au tour où une entité
+		// ordinaire reprend la forme d'un secret, elle est encore masquée,
+		// côté prudent, même si la forme cesse ensuite d'être secrète.
 		result.Entities = redactSecretEntities(result.Entities, params.session.hasSecret)
 	}
 

@@ -270,9 +270,13 @@ func WithExposeSecrets(expose bool) AnonymizeOption {
 // sa forme de surface, sauf WithExposeSecrets(true).
 //
 // Les passes ne voient que l'appel courant : un secret connu d'un appel
-// antérieur de la session et manqué par le recognizer reste en clair. Sur un
-// document traité en plusieurs segments, coupler l'option à
-// WithStrictVerification, qui refuse alors l'appel.
+// antérieur de la session et manqué par le recognizer reste en clair. La
+// vérification n'y supplée qu'en partie : elle ne relit que le mapping de
+// l'appel et les motifs de DefaultVerifyPatterns. WithStrictVerification
+// refuse donc l'appel pour un jeton de forme connue (GitHub, AWS, JWT…), pas
+// pour un mot de passe sans forme reconnaissable. Sur un document traité en
+// plusieurs segments, un recognizer qui ne manque pas ces secrets reste la
+// seule garantie.
 func WithReversibleSecrets() AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.reversibleSecrets = true

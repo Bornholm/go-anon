@@ -436,6 +436,13 @@ func TestReversibleSecrets_OrdinaryEntityAfterASecretOfThePreviousCall(t *testin
 	if strings.Contains(secondResult.Text, email) {
 		t.Errorf("l'adresse subsiste en clair : %q", secondResult.Text)
 	}
+	// Au tour de transition, la forme est encore secrète en entrée d'appel :
+	// Result.Entities la masque.
+	for _, e := range secondResult.Entities {
+		if e.Text == email {
+			t.Errorf("l'entité %s porte la valeur du secret au tour de transition", e.Type)
+		}
+	}
 	if firstResult.OriginalToPlaceholder[email] != secondResult.OriginalToPlaceholder[email] {
 		t.Errorf("placeholders = %q puis %q, want le même", firstResult.OriginalToPlaceholder[email], secondResult.OriginalToPlaceholder[email])
 	}
@@ -499,5 +506,32 @@ func TestReversibleSecrets_RedactDroppedOrdinaryKeepsTheSecret(t *testing.T) {
 	}
 	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
 		t.Errorf("state = version %d, secrets %v ; want the secret kept", st.Version, st.Secrets)
+	}
+}
+
+// Sous ConsistentMap, une variante de casse ordinaire déjà au cache flou ne
+// préempte pas la reprise exacte du placeholder d'un secret de même forme.
+func TestReversibleSecrets_ExactSecretFormBeatsAnOrdinaryCaseVariant(t *testing.T) {
+	ctx := context.Background()
+	session := NewSession()
+	call := func(text, surface string, typ ner.EntityType) *Result {
+		t.Helper()
+		anon := New(&mockRecognizer{entities: []ner.Entity{spanEntity(text, surface, typ)}}, Config{Strategy: TagReplace, ConsistentMap: true})
+		result, err := anon.Anonymize(ctx, text, WithSession(session), WithReversibleSecrets())
+		if err != nil {
+			t.Fatalf("Anonymize: %v", err)
+		}
+		return result
+	}
+	first := call("PASSWORD=Secret123", "Secret123", ner.TypeSecret)
+	call("Lieu-dit secret123.", "secret123", ner.TypeLOC)
+	third := call("Lieu-dit Secret123.", "Secret123", ner.TypeLOC)
+
+	if third.OriginalToPlaceholder["Secret123"] != first.OriginalToPlaceholder["Secret123"] {
+		t.Errorf("placeholder = %q, want celui du secret %q", third.OriginalToPlaceholder["Secret123"], first.OriginalToPlaceholder["Secret123"])
+	}
+	restored, err := Deanonymize(third.Text, session.Mapping)
+	if err != nil || restored != "Lieu-dit Secret123." {
+		t.Errorf("round-trip = %q (%v), want la forme exacte", restored, err)
 	}
 }
