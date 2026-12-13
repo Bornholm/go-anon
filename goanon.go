@@ -124,8 +124,9 @@ const (
 	MaxRedactRunes        = anonymizer.MaxRedactRunes
 )
 
-// IsSecretType identifie les types dont la valeur n'est jamais conservée dans un
-// mapping ni ré-identifiable (clés d'API, JWT, mots de passe).
+// IsSecretType identifie les types dont la valeur n'est pas conservée dans un
+// mapping ni ré-identifiable (clés d'API, JWT, mots de passe), sauf
+// WithReversibleSecrets.
 var IsSecretType = ner.IsSecretType
 
 // — Options d'anonymisation —
@@ -135,6 +136,7 @@ var WithSession = anonymizer.WithSession
 var WithLegacyPlaceholders = anonymizer.WithLegacyPlaceholders
 var WithEscapeCollisions = anonymizer.WithEscapeCollisions
 var WithExposeSecrets = anonymizer.WithExposeSecrets
+var WithReversibleSecrets = anonymizer.WithReversibleSecrets
 var WithHashKey = anonymizer.WithHashKey
 var WithHashScope = anonymizer.WithHashScope
 var WithIndexKey = anonymizer.WithIndexKey

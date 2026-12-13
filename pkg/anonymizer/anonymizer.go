@@ -98,6 +98,11 @@ type Result struct {
 	// Verification est renseigné par WithVerification ; nil sinon. En mode
 	// strict, le rapport voyage dans l'erreur, pas dans un Result.
 	Verification *VerificationReport
+
+	// secretSurfaces, le temps des passes : les formes de secret (de l'appel
+	// ou de la session) que portent les entités, que ConsistencyPass ne
+	// rapproche que par leur forme exacte.
+	secretSurfaces map[string]bool
 }
 
 // New crée un nouvel Anonymizer. Si config.Passes est nil, les passes par
@@ -209,26 +214,82 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 
 	// Passe 1 : assigner les remplacements dans l'ordre type-priorité DESC puis
 	// start ASC, afin que [PERSON_1] corresponde à la première mention dans le texte.
+	// Les secrets d'abord (ignorés sans WithReversibleSecrets) : un secret tire
+	// son placeholder par sa stratégie, CustomReplacer compris, et une entité
+	// ordinaire de même forme le reprend.
 	assignOrder := make([]ner.Entity, len(entities))
 	copy(assignOrder, entities)
 	sort.Slice(assignOrder, func(i, j int) bool {
+		if si, sj := ner.IsSecretType(assignOrder[i].Type), ner.IsSecretType(assignOrder[j].Type); si != sj {
+			return si
+		}
 		if typePriority(assignOrder[i].Type) != typePriority(assignOrder[j].Type) {
 			return typePriority(assignOrder[i].Type) > typePriority(assignOrder[j].Type)
 		}
 		return assignOrder[i].Start < assignOrder[j].Start
 	})
 
+	// secrets retient les formes des secrets mis au mapping par cet appel. Une
+	// forme détectée comme secret le reste pour la session : comparée octet
+	// pour octet, hors du cache flou, masquée dans Result.Entities, listée
+	// dans SessionState, même quand une entité ordinaire la porte aussi.
+	secrets := make(map[string]bool)
+	// sharedWithSecret retient les formes ordinaires qui ont repris le
+	// placeholder d'un secret : la passe d'association les lit par leur forme
+	// exacte, pas par le cache flou.
+	sharedWithSecret := make(map[string]bool)
+	// Formes des secrets réversibles de l'appel, connues avant la boucle : une
+	// forme de secret ne touche jamais le cache flou, quel que soit l'ordre
+	// d'assignation.
+	for _, ent := range entities {
+		if ner.IsSecretType(ent.Type) && a.reversibleSecret(ent, params) {
+			secrets[ent.Text] = true
+		}
+	}
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
-		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus.
-		if ner.IsSecretType(ent.Type) {
+		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
+		// WithReversibleSecrets (cf. reversibleSecret).
+		secret := ner.IsSecretType(ent.Type)
+		if secret && !a.reversibleSecret(ent, params) {
 			continue
 		}
 
 		var replacement string
-		if useConsistentCache {
-			if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok {
-				replacement = cached
+		// exact : la forme est celle d'un secret, ni lue ni écrite au cache
+		// flou.
+		exact := secret
+		switch {
+		case secret:
+			// Un secret est comparé octet pour octet, jamais par le
+			// rapprochement flou du cache : deux mots de passe égaux à la casse
+			// près sont deux valeurs à restituer chacune. Retrouvé par sa forme
+			// exacte quel que soit ConsistentMap : une seconde entrée de mapping
+			// dupliquerait sa valeur sous un placeholder absent du texte.
+			//
+			// Une forme qu'une entité ordinaire a déjà mise au mapping garde
+			// son placeholder : une forme n'en porte qu'un.
+			replacement, _ = knownPlaceholder(ent.Text, result, params)
+			secrets[ent.Text] = true
+		default:
+			// Une forme d'un secret, de cet appel ou de la session, reste
+			// exacte : l'entité ordinaire reprend le placeholder de la forme
+			// exacte, ou en tire un que le secret reprendra, sans lire ni
+			// écrire le cache flou, qu'une variante de casse a pu remplir et
+			// qui ferait restituer la variante.
+			if secrets[ent.Text] || params.session.hasSecret(ent.Text) {
+				replacement, _ = knownPlaceholder(ent.Text, result, params)
+				sharedWithSecret[ent.Text] = true
+				exact = true
+				break
+			}
+			if useConsistentCache {
+				// Jamais le placeholder d'un secret par rapprochement flou : une
+				// entrée écrite avant que sa forme ne devienne secrète ferait
+				// écraser la valeur du secret par la variante.
+				if cached, ok := consistentCache[normalizeForFuzzy(ent.Text)]; ok && !a.holdsSecret(cached, secrets, result, params) {
+					replacement = cached
+				}
 			}
 		}
 		if replacement == "" {
@@ -240,7 +301,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			if err != nil {
 				return nil, err
 			}
-			if useConsistentCache {
+			if useConsistentCache && !exact {
 				// Clé clonée : normalizeForFuzzy peut renvoyer une sous-chaîne du
 				// texte source (via TrimSpace), à ne pas retenir dans la session.
 				consistentCache[strings.Clone(normalizeForFuzzy(ent.Text))] = replacement
@@ -254,7 +315,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	entityReplacements := make([]string, len(entities))
 	for i, ent := range entities {
 		switch {
-		case ner.IsSecretType(ent.Type):
+		case ner.IsSecretType(ent.Type) && !a.reversibleSecret(ent, params):
 			entityReplacements[i] = params.secretPlaceholder(ent.Type)
 		case a.config.Strategy == Redact && a.config.CustomReplacers[ent.Type] == nil:
 			// Un bloc tiré par occurrence : deux spans caviardés ne doivent pas se
@@ -264,7 +325,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 				return nil, err
 			}
 			entityReplacements[i] = block
-		case useConsistentCache:
+		case useConsistentCache && !ner.IsSecretType(ent.Type) && !sharedWithSecret[ent.Text]:
 			entityReplacements[i] = consistentCache[normalizeForFuzzy(ent.Text)]
 		default:
 			entityReplacements[i] = result.OriginalToPlaceholder[ent.Text]
@@ -297,15 +358,18 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 	}
 
+	for _, e := range result.Entities {
+		if secrets[e.Text] || params.session.hasSecret(e.Text) {
+			if result.secretSurfaces == nil {
+				result.secretSurfaces = make(map[string]bool)
+			}
+			result.secretSurfaces[e.Text] = true
+		}
+	}
 	for _, pass := range a.config.Passes {
 		result.Text = pass(text, result)
 	}
-
-	// La forme de surface d'un secret ne doit pas ressortir dans le Result :
-	// l'appelant la sérialiserait dans une réponse HTTP ou un log.
-	if !params.exposeSecrets {
-		result.Entities = redactSecretEntities(result.Entities)
-	}
+	result.secretSurfaces = nil
 
 	if params.verify {
 		patterns := params.verifyPatterns
@@ -334,6 +398,15 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		a.dropRedactedMappings(result)
 	}
 
+	// La forme de surface d'un secret ne doit pas ressortir dans
+	// Result.Entities : l'appelant la sérialiserait dans une réponse HTTP ou un
+	// log. Masquée en dernier : la vérification qualifie une fuite par le type
+	// de l'entité retrouvée, et dropRedactedMappings retient les entités d'un
+	// CustomReplacer par leur forme de surface.
+	if !params.exposeSecrets {
+		result.Entities = redactSecretEntities(result.Entities, params.session.hasSecret)
+	}
+
 	if params.session != nil {
 		// Plafond de rétention : projeter la taille finale du mapping avant
 		// d'écrire, pour refuser plutôt que de dépasser (croissance bornée).
@@ -356,6 +429,12 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 		for k, v := range result.OriginalToPlaceholder {
 			params.session.OriginalToPlaceholder[strings.Clone(k)] = v
+		}
+		for secret := range secrets {
+			// Sous Redact, dropRedactedMappings a pu retirer l'entrée.
+			if _, kept := result.OriginalToPlaceholder[secret]; kept {
+				params.session.secrets[strings.Clone(secret)] = struct{}{}
+			}
 		}
 	}
 
@@ -450,22 +529,25 @@ func (a *Anonymizer) hashReplacement(ent ner.Entity, params *anonymizeParams) (s
 
 // redactSecretEntities remplace la forme de surface des entités secrètes par un
 // résumé sans contenu. La slice d'origine n'est copiée que si nécessaire.
-func redactSecretEntities(entities []ner.Entity) []ner.Entity {
-	hasSecret := false
+//
+// Toute entité dont la forme est celle d'un secret, de cet appel ou connu par
+// knownSecret (la session), est masquée quel que soit son type : une entité
+// ordinaire de même forme porterait sinon la valeur du secret.
+func redactSecretEntities(entities []ner.Entity, knownSecret func(string) bool) []ner.Entity {
+	secretSurfaces := make(map[string]bool)
 	for _, e := range entities {
-		if ner.IsSecretType(e.Type) {
-			hasSecret = true
-			break
+		if ner.IsSecretType(e.Type) || knownSecret(e.Text) {
+			secretSurfaces[e.Text] = true
 		}
 	}
-	if !hasSecret {
+	if len(secretSurfaces) == 0 {
 		return entities
 	}
 
 	out := make([]ner.Entity, len(entities))
 	copy(out, entities)
 	for i := range out {
-		if ner.IsSecretType(out[i].Type) {
+		if secretSurfaces[out[i].Text] {
 			out[i].Text = fmt.Sprintf("[redacted %d bytes]", len(out[i].Text))
 		}
 	}
@@ -488,7 +570,18 @@ func ConsistencyPass() AnonymizePass {
 		sort.Slice(sortedByType, func(i, j int) bool {
 			return typePriority(sortedByType[i].Type) > typePriority(sortedByType[j].Type)
 		})
+		// Un secret (WithReversibleSecrets), et toute entité ordinaire qui en
+		// porte la forme, n'est rapproché que par sa forme exacte : une
+		// variante de casse est une autre valeur, que le remplacer par le
+		// placeholder ferait restituer fausse.
+		exactMap := make(map[string]string)
 		for _, ent := range sortedByType {
+			if ner.IsSecretType(ent.Type) || result.secretSurfaces[ent.Text] {
+				if placeholder := result.OriginalToPlaceholder[ent.Text]; placeholder != "" {
+					exactMap[ent.Text] = placeholder
+				}
+				continue
+			}
 			placeholder := result.OriginalToPlaceholder[ent.Text]
 			// Une entité sans placeholder (secret caviardé, entité filtrée)
 			// produirait une entrée vide, donc un remplacement par chaîne vide.
@@ -518,7 +611,7 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 		for _, ent := range sortedByType {
-			if ent.Type != ner.TypePER {
+			if ent.Type != ner.TypePER || result.secretSurfaces[ent.Text] {
 				continue
 			}
 			placeholder := result.OriginalToPlaceholder[ent.Text]
@@ -549,16 +642,23 @@ func ConsistencyPass() AnonymizePass {
 		type canonicalEntry struct {
 			substr      string
 			placeholder string
+			exact       bool
 		}
-		canonical := make([]canonicalEntry, 0, len(canonicalMap))
+		canonical := make([]canonicalEntry, 0, len(canonicalMap)+len(exactMap))
 		for substr, placeholder := range canonicalMap {
-			canonical = append(canonical, canonicalEntry{substr, placeholder})
+			canonical = append(canonical, canonicalEntry{substr, placeholder, false})
+		}
+		for substr, placeholder := range exactMap {
+			canonical = append(canonical, canonicalEntry{substr, placeholder, true})
 		}
 		sort.Slice(canonical, func(i, j int) bool {
 			if len(canonical[i].substr) != len(canonical[j].substr) {
 				return len(canonical[i].substr) > len(canonical[j].substr)
 			}
-			return canonical[i].substr < canonical[j].substr
+			if canonical[i].substr != canonical[j].substr {
+				return canonical[i].substr < canonical[j].substr
+			}
+			return canonical[i].exact && !canonical[j].exact
 		})
 
 		text := result.Text
@@ -607,7 +707,11 @@ func ConsistencyPass() AnonymizePass {
 					continue
 				}
 				candidate := text[pos:end]
-				if normalizeForFuzzy(candidate) != entry.substr {
+				if entry.exact {
+					if candidate != entry.substr {
+						continue
+					}
+				} else if normalizeForFuzzy(candidate) != entry.substr {
 					continue
 				}
 				if !isWordBoundary(text, pos, end) {
@@ -780,6 +884,63 @@ func isWordBoundary(text string, start, end int) bool {
 		}
 	}
 	return true
+}
+
+// holdsSecret indique si placeholder représente une forme de secret, de cet
+// appel (secrets) ou de la session.
+func (a *Anonymizer) holdsSecret(placeholder string, secrets map[string]bool, result *Result, params *anonymizeParams) bool {
+	original, ok := result.Mapping[placeholder]
+	if !ok && params.session != nil {
+		original, ok = params.session.Mapping[placeholder]
+	}
+	return ok && (secrets[original] || params.session.hasSecret(original))
+}
+
+// reversibleSecret indique si le secret ent entre au mapping. Il faut
+// WithReversibleSecrets, et une stratégie qui le rende réversible : sous
+// Redact, seul un type à CustomReplacer l'est ; les autres secrets gardent le
+// marqueur fixe, et la passe de cohérence ne les voit pas.
+func (a *Anonymizer) reversibleSecret(ent ner.Entity, params *anonymizeParams) bool {
+	if !params.reversibleSecrets {
+		return false
+	}
+	if a.config.Strategy != Redact {
+		return true
+	}
+	_, custom := a.config.CustomReplacers[ent.Type]
+	return custom
+}
+
+// knownPlaceholder retourne le placeholder déjà attribué à la forme de surface
+// exacte text, dans cet appel ou dans la session, et s'il y en a un. Un
+// placeholder que le cache flou a depuis donné à une variante de casse, dont
+// la valeur au mapping n'est plus text, ne compte pas : le reprendre ferait
+// partager une entrée à deux valeurs.
+func knownPlaceholder(text string, result *Result, params *anonymizeParams) (string, bool) {
+	placeholder, ok := result.OriginalToPlaceholder[text]
+	if !ok && params.session != nil {
+		placeholder, ok = params.session.OriginalToPlaceholder[text]
+	}
+	if !ok {
+		return "", false
+	}
+	value, mapped := result.Mapping[placeholder]
+	if !mapped && params.session != nil {
+		value, mapped = params.session.Mapping[placeholder]
+	}
+	if !mapped || value != text {
+		return "", false
+	}
+	return placeholder, true
+}
+
+// surfaceKey est la forme sous laquelle une entité est comparée à une autre :
+// normalisée pour le rapprochement flou, exacte pour un secret.
+func surfaceKey(t ner.EntityType, text string) string {
+	if ner.IsSecretType(t) {
+		return text
+	}
+	return normalizeForFuzzy(text)
 }
 
 func typeToLabel(t ner.EntityType) string {

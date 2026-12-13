@@ -52,14 +52,14 @@ func (a *Anonymizer) keyedIndexes(ent ner.Entity, params *anonymizeParams) bool 
 //
 // La clé a été validée par Anonymize.
 func (a *Anonymizer) keyedReplacement(ent ner.Entity, params *anonymizeParams, mapping map[string]string) (string, error) {
-	normalized := normalizeForFuzzy(ent.Text)
+	normalized := surfaceKey(ent.Type, ent.Text)
 	index := keyedIndex(params.indexKey, ent.Type, normalized)
 	for range maxKeyedIndex {
 		replacement, err := a.replace(ent, index, params)
 		if err != nil {
 			return "", err
 		}
-		if !placeholderTaken(replacement, normalized, params, mapping) {
+		if !placeholderTaken(replacement, ent.Type, normalized, params, mapping) {
 			return replacement, nil
 		}
 		index = index%maxKeyedIndex + 1
@@ -81,14 +81,14 @@ func (a *Anonymizer) sequentialReplacement(ent ner.Entity, counters map[ner.Enti
 		counters[ent.Type]++
 		return a.replace(ent, counters[ent.Type], params)
 	}
-	normalized := normalizeForFuzzy(ent.Text)
+	normalized := surfaceKey(ent.Type, ent.Text)
 	for range maxKeyedIndex {
 		counters[ent.Type]++
 		replacement, err := a.replace(ent, counters[ent.Type], params)
 		if err != nil {
 			return "", err
 		}
-		if !placeholderTaken(replacement, normalized, params, mapping) {
+		if !placeholderTaken(replacement, ent.Type, normalized, params, mapping) {
 			return replacement, nil
 		}
 	}
@@ -96,13 +96,14 @@ func (a *Anonymizer) sequentialReplacement(ent ner.Entity, counters map[ner.Enti
 }
 
 // placeholderTaken indique si replacement désigne déjà, dans cet appel ou dans
-// la session, une autre entité que celle de forme normalisée normalized.
-func placeholderTaken(replacement, normalized string, params *anonymizeParams, mapping map[string]string) bool {
+// la session, une autre entité de type t que celle de forme normalized (cf.
+// surfaceKey : exacte pour un secret).
+func placeholderTaken(replacement string, t ner.EntityType, normalized string, params *anonymizeParams, mapping map[string]string) bool {
 	owner, taken := mapping[replacement]
 	if !taken && params.session != nil {
 		owner, taken = params.session.Mapping[replacement]
 	}
-	return taken && normalizeForFuzzy(owner) != normalized
+	return taken && surfaceKey(t, owner) != normalized
 }
 
 // keyedIndex dérive de la clé, du type et de la forme normalisée d'une entité

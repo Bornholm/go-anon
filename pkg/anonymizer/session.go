@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/bornholm/go-anon/pkg/ner"
 )
@@ -20,6 +21,7 @@ type anonymizeParams struct {
 	legacyPlaceholders bool
 	escapeCollisions   bool
 	exposeSecrets      bool
+	reversibleSecrets  bool
 
 	hashKey      HashKey
 	hashScope    string
@@ -50,12 +52,27 @@ type Session struct {
 	Mapping               map[string]string // placeholder → original (cumulé)
 	OriginalToPlaceholder map[string]string // original → placeholder (cumulé)
 
+	// secrets retient les formes de surface des secrets du mapping
+	// (WithReversibleSecrets) : comparés octet pour octet, ils n'entrent jamais
+	// au cache flou, y compris quand une session restaurée le reconstruit.
+	secrets map[string]struct{}
+
 	// maxEntities borne le nombre d'entrées du mapping (0 = illimité). Au-delà,
 	// Anonymize échoue avec ErrSessionFull plutôt que de croître sans fin.
 	maxEntities int
 	// closed marque une session libérée par Close() : tout usage ultérieur
 	// échoue avec ErrSessionClosed.
 	closed bool
+}
+
+// hasSecret indique si text est un secret du mapping de la session. Sûr sur
+// une session nil.
+func (s *Session) hasSecret(text string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.secrets[text]
+	return ok
 }
 
 // ErrSessionClosed signale l'usage d'une session déjà libérée par Close().
@@ -88,6 +105,7 @@ func (s *Session) Close() {
 	s.consistentCache = nil
 	s.Mapping = nil
 	s.OriginalToPlaceholder = nil
+	s.secrets = nil
 	s.closed = true
 }
 
@@ -98,6 +116,7 @@ func NewSession() *Session {
 		nonce:                 newNonce(),
 		Mapping:               make(map[string]string),
 		OriginalToPlaceholder: make(map[string]string),
+		secrets:               make(map[string]struct{}),
 	}
 }
 
@@ -111,8 +130,13 @@ func (s *Session) Nonce() string {
 	return s.nonce
 }
 
-// SessionStateVersion versionne le format d'échange de SessionState.
-const SessionStateVersion = 1
+// SessionStateVersion versionne le format d'échange de SessionState. La
+// version 2 ajoute Secrets ; un état qui n'en porte aucun reste en version 1,
+// lisible par les versions antérieures.
+const SessionStateVersion = 2
+
+// sessionStateVersionWithoutSecrets est la version d'un état sans secret.
+const sessionStateVersionWithoutSecrets = 1
 
 // SessionState est la projection sérialisable d'une Session.
 //
@@ -126,6 +150,11 @@ type SessionState struct {
 	Counters              map[ner.EntityType]int `json:"counters"`
 	Mapping               map[string]string      `json:"mapping"`
 	OriginalToPlaceholder map[string]string      `json:"original_to_placeholder"`
+	// Secrets liste, triées, les formes de surface du mapping qui sont des
+	// secrets (WithReversibleSecrets). Un état qui en porte est en version 2 :
+	// une version antérieure le refuse plutôt que de mettre ces secrets au
+	// cache flou.
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // State projette la session dans sa forme sérialisable. Les maps sont copiées :
@@ -141,6 +170,11 @@ func (s *Session) State() SessionState {
 	maps.Copy(st.Counters, s.counters)
 	maps.Copy(st.Mapping, s.Mapping)
 	maps.Copy(st.OriginalToPlaceholder, s.OriginalToPlaceholder)
+	if len(s.secrets) > 0 {
+		st.Secrets = slices.Sorted(maps.Keys(s.secrets))
+	} else {
+		st.Version = sessionStateVersionWithoutSecrets
+	}
 	return st
 }
 
@@ -161,7 +195,15 @@ func NewSessionFromState(st SessionState) (*Session, error) {
 	maps.Copy(s.counters, st.Counters)
 	maps.Copy(s.Mapping, st.Mapping)
 	maps.Copy(s.OriginalToPlaceholder, st.OriginalToPlaceholder)
+	for _, secret := range st.Secrets {
+		s.secrets[secret] = struct{}{}
+	}
 	for original, placeholder := range st.OriginalToPlaceholder {
+		// Un secret (WithReversibleSecrets) n'entre pas au cache flou :
+		// Anonymize le retrouve par sa forme exacte dans OriginalToPlaceholder.
+		if _, secret := s.secrets[original]; secret {
+			continue
+		}
 		s.consistentCache[normalizeForFuzzy(original)] = placeholder
 	}
 	return s, nil
@@ -203,6 +245,41 @@ func WithEscapeCollisions() AnonymizeOption {
 func WithExposeSecrets(expose bool) AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.exposeSecrets = expose
+	}
+}
+
+// WithReversibleSecrets fait traiter les secrets (API_KEY, JWT, SECRET) comme
+// les autres entités : ils reçoivent le placeholder de la stratégie, entrent
+// dans Mapping et OriginalToPlaceholder, et Deanonymize les restaure. Défaut :
+// désactivé — un secret est remplacé par un marqueur fixe et perdu.
+//
+// À réserver au cas où le texte anonymisé revient sous une forme qui doit
+// porter la valeur d'origine, typiquement un agent qui lit un fichier puis le
+// réécrit : sans cette option, le marqueur remplace le secret dans le fichier.
+//
+// Le modèle de menace change : la valeur du secret vit dans le mapping, en
+// clair, au même titre qu'un nom : dans Result.Mapping et
+// Result.OriginalToPlaceholder, dans la Session, dans tout SessionState
+// sérialisé, et dans tout ce que l'appelant en sérialise ou en journalise. Le
+// destinataire du texte anonymisé ne la voit toujours pas. Un secret est
+// comparé octet pour octet, jamais par le rapprochement flou des autres
+// entités : deux valeurs égales à la casse près restent distinctes. Sous Redact, un
+// secret garde le marqueur fixe et reste irréversible, sauf si son type a un
+// CustomReplacer, dont Redact conserve le mapping ; sous Hash, il
+// reçoit un digest HMAC comme toute entité. Result.Entities continue de masquer
+// sa forme de surface, sauf WithExposeSecrets(true).
+//
+// Les passes ne voient que l'appel courant : un secret connu d'un appel
+// antérieur de la session et manqué par le recognizer reste en clair. La
+// vérification n'y supplée qu'en partie : elle ne relit que le mapping de
+// l'appel et les motifs de DefaultVerifyPatterns. WithStrictVerification
+// refuse donc l'appel pour un jeton de forme connue (GitHub, AWS, JWT…), pas
+// pour un mot de passe sans forme reconnaissable. Sur un document traité en
+// plusieurs segments, un recognizer qui ne manque pas ces secrets reste la
+// seule garantie.
+func WithReversibleSecrets() AnonymizeOption {
+	return func(p *anonymizeParams) {
+		p.reversibleSecrets = true
 	}
 }
 
