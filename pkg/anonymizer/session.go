@@ -57,6 +57,12 @@ type Session struct {
 	// au cache flou, y compris quand une session restaurée le reconstruit.
 	secrets map[string]struct{}
 
+	// names retient les noms complets (PER de plusieurs mots) vus ou amorcés
+	// dans la session, forme normalisée → forme de surface : la table des
+	// variantes de nom en est reconstruite à chaque appel
+	// (Config.MergeNameVariants, PrimeNames).
+	names map[string]string
+
 	// maxEntities borne le nombre d'entrées du mapping (0 = illimité). Au-delà,
 	// Anonymize échoue avec ErrSessionFull plutôt que de croître sans fin.
 	maxEntities int
@@ -84,6 +90,11 @@ var ErrSessionFull = errors.New("anonymizer: plafond d'entités de la session at
 // SetMaxEntities borne le nombre d'entrées du mapping accumulé. Passé ce seuil,
 // Anonymize retourne ErrSessionFull sans rien produire. 0 (défaut) = illimité.
 //
+// Le même plafond borne, séparément, la table des noms complets retenus pour
+// le rapprochement des variantes de nom (Config.MergeNameVariants,
+// PrimeNames) : Anonymize et PrimeNames refusent aussi avec ErrSessionFull
+// un appel qui la ferait dépasser.
+//
 // Sur un serveur qui conserve des sessions nommées entre requêtes, ce plafond
 // transforme une croissance mémoire non bornée (donc un OOM à terme) en erreur
 // explicite et maîtrisable.
@@ -106,6 +117,7 @@ func (s *Session) Close() {
 	s.Mapping = nil
 	s.OriginalToPlaceholder = nil
 	s.secrets = nil
+	s.names = nil
 	s.closed = true
 }
 
@@ -117,6 +129,7 @@ func NewSession() *Session {
 		Mapping:               make(map[string]string),
 		OriginalToPlaceholder: make(map[string]string),
 		secrets:               make(map[string]struct{}),
+		names:                 make(map[string]string),
 	}
 }
 
@@ -131,9 +144,14 @@ func (s *Session) Nonce() string {
 }
 
 // SessionStateVersion versionne le format d'échange de SessionState. La
-// version 2 ajoute Secrets ; un état qui n'en porte aucun reste en version 1,
-// lisible par les versions antérieures.
-const SessionStateVersion = 2
+// version 2 ajoute Secrets, la version 3 ajoute Names. Un état prend la plus
+// petite version qui décrit son contenu : sans secret ni nom, il reste en
+// version 1, lisible par les versions antérieures.
+const SessionStateVersion = 3
+
+// sessionStateVersionWithSecrets est la version d'un état qui porte des
+// secrets mais aucun nom.
+const sessionStateVersionWithSecrets = 2
 
 // sessionStateVersionWithoutSecrets est la version d'un état sans secret.
 const sessionStateVersionWithoutSecrets = 1
@@ -155,6 +173,12 @@ type SessionState struct {
 	// une version antérieure le refuse plutôt que de mettre ces secrets au
 	// cache flou.
 	Secrets []string `json:"secrets,omitempty"`
+	// Names liste, triés, les noms complets retenus par la session pour le
+	// rapprochement des variantes de nom (Config.MergeNameVariants). Un état
+	// qui en porte est en version 3 : une version antérieure, qui ignorerait
+	// le champ, perdrait les noms qui rendent un mot ambigu, et pourrait
+	// rapprocher à tort deux personnes ; elle refuse donc l'état.
+	Names []string `json:"names,omitempty"`
 }
 
 // State projette la session dans sa forme sérialisable. Les maps sont copiées :
@@ -172,7 +196,15 @@ func (s *Session) State() SessionState {
 	maps.Copy(st.OriginalToPlaceholder, s.OriginalToPlaceholder)
 	if len(s.secrets) > 0 {
 		st.Secrets = slices.Sorted(maps.Keys(s.secrets))
-	} else {
+	}
+	if len(s.names) > 0 {
+		st.Names = slices.Sorted(maps.Values(s.names))
+	}
+	switch {
+	case len(st.Names) > 0:
+	case len(st.Secrets) > 0:
+		st.Version = sessionStateVersionWithSecrets
+	default:
 		st.Version = sessionStateVersionWithoutSecrets
 	}
 	return st
@@ -181,11 +213,20 @@ func (s *Session) State() SessionState {
 // ErrUnsupportedSessionState signale un état produit par une version ultérieure.
 var ErrUnsupportedSessionState = errors.New("anonymizer: version de SessionState non supportée")
 
+// ErrInvalidSessionState signale un état dont le contenu contredit sa version.
+var ErrInvalidSessionState = errors.New("anonymizer: SessionState invalide")
+
 // NewSessionFromState reconstruit une Session à partir d'un état sérialisé.
 // Le cache de cohérence est régénéré depuis OriginalToPlaceholder.
 func NewSessionFromState(st SessionState) (*Session, error) {
 	if st.Version > SessionStateVersion {
 		return nil, fmt.Errorf("%w : %d > %d", ErrUnsupportedSessionState, st.Version, SessionStateVersion)
+	}
+	// Des noms n'existent qu'à partir de la version 3 : un état antérieur qui
+	// en porte a été forgé ou altéré, et le réémettre en version 3 masquerait
+	// l'incohérence.
+	if len(st.Names) > 0 && st.Version < SessionStateVersion {
+		return nil, fmt.Errorf("%w : %d noms dans un état de version %d", ErrInvalidSessionState, len(st.Names), st.Version)
 	}
 
 	s := NewSession()
@@ -198,10 +239,20 @@ func NewSessionFromState(st SessionState) (*Session, error) {
 	for _, secret := range st.Secrets {
 		s.secrets[secret] = struct{}{}
 	}
+	for _, name := range st.Names {
+		s.addName(name)
+	}
 	for original, placeholder := range st.OriginalToPlaceholder {
 		// Un secret (WithReversibleSecrets) n'entre pas au cache flou :
 		// Anonymize le retrouve par sa forme exacte dans OriginalToPlaceholder.
 		if _, secret := s.secrets[original]; secret {
+			continue
+		}
+		// Une variante de nom (« Kerjean » rapproché de « Erwan Kerjean »)
+		// n'entre pas au cache : son placeholder restitue une autre forme, et
+		// le rapprochement est recalculé à chaque appel, pour qu'un homonyme
+		// arrivé plus tard puisse le défaire.
+		if value, ok := st.Mapping[placeholder]; ok && normalizeForFuzzy(value) != normalizeForFuzzy(original) {
 			continue
 		}
 		s.consistentCache[normalizeForFuzzy(original)] = placeholder

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -70,6 +71,19 @@ type Config struct {
 	// constante. La longueur ne dépend jamais de l'entité remplacée.
 	RedactMinRunes int
 	RedactMaxRunes int
+
+	// MergeNameVariants donne à un nom de famille seul (« Kerjean ») le
+	// placeholder du nom complet qui le porte (« Erwan Kerjean »), dans un
+	// appel et dans toute une Session. Le mot ne rapproche rien s'il
+	// appartient à plusieurs noms complets distincts (« Anne Kerjean »). La
+	// restitution rend le nom complet. Ne s'applique qu'avec ConsistentMap et
+	// les stratégies TagReplace et Consistent. Défaut : désactivé, chaque forme
+	// de surface a son placeholder.
+	MergeNameVariants bool
+	// MergeFirstNames étend MergeNameVariants au prénom seul (« Erwan »). Un
+	// prénom courant désigne plus souvent quelqu'un d'autre qu'un nom de
+	// famille : l'option est distincte. Sans effet sans MergeNameVariants.
+	MergeFirstNames bool
 }
 
 // ReplacerFunc permet un remplacement personnalisé.
@@ -246,6 +260,16 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			secrets[ent.Text] = true
 		}
 	}
+	isSecretSurface := func(text string) bool {
+		return secrets[text] || params.session.hasSecret(text)
+	}
+	// variants : forme normalisée d'une PER d'un seul mot → nom complet dont
+	// elle prend le placeholder (MergeNameVariants). Calculé avant la boucle,
+	// sans changer l'ordre d'attribution : un texte sans variante garde
+	// exactement ses placeholders.
+	variants := a.nameVariants(entities, isSecretSurface, consistentCache, params)
+	// variantPlaceholders : placeholder attribué à chaque variante de l'appel.
+	variantPlaceholders := make(map[string]string)
 	for _, ent := range assignOrder {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
 		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
@@ -282,6 +306,39 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 				sharedWithSecret[ent.Text] = true
 				exact = true
 				break
+			}
+			// Seule une PER est une variante : un lieu ou une organisation
+			// de même forme (« Kerjean » classé LOC) garde son placeholder,
+			// sans quoi la restitution lui rendrait le nom de la personne.
+			if owner, ok := variants[normalizeForFuzzy(ent.Text)]; ok && ent.Type == ner.TypePER {
+				placeholder, err := a.variantReplacement(ent, owner, counters, consistentCache, secrets, result, params)
+				if err != nil {
+					return nil, err
+				}
+				if placeholder != "" {
+					variantPlaceholders[normalizeForFuzzy(ent.Text)] = placeholder
+					// Le mapping reçoit le nom complet, jamais la variante : le
+					// placeholder restitue le nom complet. Une valeur déjà
+					// présente (appel ou session) est gardée, pour que la forme
+					// restituée ne change pas de casse d'un appel à l'autre.
+					if _, ok := result.Mapping[placeholder]; !ok {
+						value, known := params.session.mapping()[placeholder]
+						if !known {
+							value = owner.canonical
+						}
+						result.Mapping[placeholder] = value
+					}
+					// Le nom complet est inscrit à son placeholder s'il ne l'est
+					// pas encore : une session restaurée reconstruit le cache
+					// depuis OriginalToPlaceholder.
+					if _, ok := result.OriginalToPlaceholder[owner.canonical]; !ok {
+						if _, ok := params.session.originalToPlaceholder()[owner.canonical]; !ok {
+							result.OriginalToPlaceholder[owner.canonical] = placeholder
+						}
+					}
+					result.OriginalToPlaceholder[ent.Text] = placeholder
+					continue
+				}
 			}
 			if useConsistentCache {
 				// Jamais le placeholder d'un secret par rapprochement flou : une
@@ -325,6 +382,8 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 				return nil, err
 			}
 			entityReplacements[i] = block
+		case ent.Type == ner.TypePER && !sharedWithSecret[ent.Text] && variantPlaceholders[normalizeForFuzzy(ent.Text)] != "":
+			entityReplacements[i] = variantPlaceholders[normalizeForFuzzy(ent.Text)]
 		case useConsistentCache && !ner.IsSecretType(ent.Type) && !sharedWithSecret[ent.Text]:
 			entityReplacements[i] = consistentCache[normalizeForFuzzy(ent.Text)]
 		default:
@@ -421,6 +480,18 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 				return nil, fmt.Errorf("%w : %d > %d", ErrSessionFull, projected, params.session.maxEntities)
 			}
 		}
+		// La table des noms (MergeNameVariants) est bornée au même plafond.
+		var names []string
+		if a.mergeNames() {
+			for _, ent := range entities {
+				if ent.Type == ner.TypePER && !isSecretSurface(ent.Text) && carriesName(ent.Text) {
+					names = append(names, ent.Text)
+				}
+			}
+			if err := params.session.checkNamesCap(names); err != nil {
+				return nil, err
+			}
+		}
 		// strings.Clone coupe le lien avec le tableau d'octets du texte source :
 		// une forme de surface est une sous-chaîne du document, la conserver telle
 		// quelle retiendrait tout le document en mémoire tant que la session vit.
@@ -435,6 +506,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			if _, kept := result.OriginalToPlaceholder[secret]; kept {
 				params.session.secrets[strings.Clone(secret)] = struct{}{}
 			}
+		}
+		for _, name := range names {
+			params.session.addName(name)
 		}
 	}
 
@@ -588,7 +662,7 @@ func ConsistencyPass() AnonymizePass {
 			if placeholder == "" {
 				continue
 			}
-			cacheKey := normalizeForFuzzy(ent.Text)
+			cacheKey := foldCase(ent.Text)
 			if _, exists := canonicalMap[cacheKey]; !exists {
 				canonicalMap[cacheKey] = placeholder
 			}
@@ -596,20 +670,10 @@ func ConsistencyPass() AnonymizePass {
 
 		// Pour les entités PER multi-mots, ajouter chaque token majuscule
 		// séparément afin de couvrir les occurrences du prénom ou nom seul.
-		// Ne pas ajouter les tokens qui apparaissent dans plusieurs entités PER
-		// (évite les conflits sur les noms partagés comme "Dupont").
-		perTokenCount := make(map[string]int)
-		for _, ent := range result.Entities {
-			if ent.Type != ner.TypePER {
-				continue
-			}
-			for _, tok := range strings.Fields(ent.Text) {
-				runes := []rune(tok)
-				if len(runes) > 0 && unicode.IsUpper(runes[0]) {
-					perTokenCount[normalizeForFuzzy(tok)]++
-				}
-			}
-		}
+		// Ne pas ajouter les tokens qui apparaissent dans plusieurs noms
+		// complets distincts (évite les conflits sur les noms partagés comme
+		// "Dupont"). Un même nom cité plusieurs fois ne compte qu'une fois.
+		names := perNameIndex(result.Entities, nil)
 		for _, ent := range sortedByType {
 			if ent.Type != ner.TypePER || result.secretSurfaces[ent.Text] {
 				continue
@@ -618,17 +682,13 @@ func ConsistencyPass() AnonymizePass {
 			if placeholder == "" {
 				continue
 			}
-			tokens := strings.Fields(ent.Text)
-			if len(tokens) <= 1 {
+			// Les mots de nom, sans les particules : « Le » de « Marie Le
+			// Goff » remplacerait sinon chaque article « le » du texte.
+			if len(strings.Fields(ent.Text)) <= 1 {
 				continue
 			}
-			for _, tok := range tokens {
-				runes := []rune(tok)
-				if len(runes) == 0 || !unicode.IsUpper(runes[0]) {
-					continue
-				}
-				norm := normalizeForFuzzy(tok)
-				if perTokenCount[norm] > 1 {
+			for _, norm := range nameWords(ent.Text) {
+				if names[norm].ambiguous {
 					continue
 				}
 				if _, exists := canonicalMap[norm]; !exists {
@@ -683,8 +743,12 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 
+		// Parcours de gauche à droite : à chaque position, la correspondance la
+		// plus longue l'emporte. De droite à gauche, un mot isolé (« Dupont »)
+		// serait pris avant le nom complet qui le contient (« Jean Dupont »),
+		// et le nom complet rendu en deux placeholders.
 		var repls []textReplacement
-		for pos := len(text) - 1; pos >= 0; pos-- {
+		for pos := 0; pos < len(text); pos++ {
 			if covered[pos] {
 				continue
 			}
@@ -711,7 +775,7 @@ func ConsistencyPass() AnonymizePass {
 					if candidate != entry.substr {
 						continue
 					}
-				} else if normalizeForFuzzy(candidate) != entry.substr {
+				} else if foldCase(candidate) != entry.substr {
 					continue
 				}
 				if !isWordBoundary(text, pos, end) {
@@ -726,6 +790,8 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 
+		// applyReplacements attend des remplacements triés par start décroissant.
+		slices.Reverse(repls)
 		return applyReplacements(text, repls)
 	}
 }
@@ -973,7 +1039,21 @@ func typePriority(t ner.EntityType) int {
 	}
 }
 
+// normalizeForFuzzy est la clé du rapprochement approximatif (cache de
+// cohérence, index sous WithIndexKey) : en minuscules, et toute suite
+// d'espaces (double, insécable, tabulation) réduite à une espace. « Erwan
+// Kerjean » et « Erwan  Kerjean », fréquent à l'extraction d'un PDF ou d'un
+// DOCX, sont une seule valeur.
 func normalizeForFuzzy(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// foldCase met s en minuscules et retire les espaces de bord, sans toucher aux
+// espaces internes. ConsistencyPass compare une forme à une tranche du texte
+// de même longueur en octets : réduire les espaces internes de la forme
+// l'empêcherait de retrouver une occurrence écrite avec l'espacement
+// d'origine.
+func foldCase(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 

@@ -233,6 +233,7 @@ var WithPostFilters = ner.WithPostFilters
 var WithFirstNameReclassify = ner.WithFirstNameReclassify
 var WithFirstNameDetectionPass = ner.WithFirstNameDetectionPass
 var WithMergePass = ner.WithMergePass
+var WithOrganizationReclassify = ner.WithOrganizationReclassify
 var WithNameCompletionPass = ner.WithNameCompletionPass
 
 // — Filtres post-NER —
@@ -241,6 +242,10 @@ var FirstNameReclassifyFilter = ner.FirstNameReclassifyFilter
 var FirstNameDetectionFilter = ner.FirstNameDetectionFilter
 var MinConfidenceFilter = ner.MinConfidenceFilter
 var MaxTokensFilter = ner.MaxTokensFilter
+var SeparatorSplitFilter = ner.SeparatorSplitFilter
+var OrganizationReclassifyFilter = ner.OrganizationReclassifyFilter
+var DefaultOrganizationPrefixes = ner.DefaultOrganizationPrefixes
+var DefaultLegalForms = ner.DefaultLegalForms
 var BlocklistFilter = ner.BlocklistFilter
 var MergePass = ner.MergePass
 var NameCompletionPass = ner.NameCompletionPass

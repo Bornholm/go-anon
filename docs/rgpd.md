@@ -157,6 +157,15 @@ chargé (`-gazetteers "firstnames:…"`). Sans lui, il dégénère vers l'équil
   `Session.Close()` **accélère la collectabilité** mais ne garantit **pas**
   l'effacement physique en RAM. Atténuations d'infrastructure (§ 8).
 - **Effacement disque = crypto-shredding, pas écrasement physique** (§ 5).
+- **Le rapprochement des noms révèle une coréférence.** Avec
+  `Config.MergeNameVariants`, le destinataire apprend que « Kerjean » et
+  « Erwan Kerjean » désignent la même personne : c'est le but, et c'est une
+  information de moins cachée. Le risque principal est la fusion à tort de deux
+  homonymes ; un mot porté par deux noms complets distincts ne rapproche donc
+  rien. La table des noms complets retenue par la session est une donnée
+  personnelle : elle est vidée par `Close()`, sérialisée dans `SessionState`, et
+  bornée par `SetMaxEntities` comme le mapping. `PrimeNames` la remplit même
+  sans l'option : n'amorcer que la session d'un anonymiseur qui rapproche.
 - **Rappel imparfait** (§ 2.2) : le mode strict garantit le traitement du
   _détecté_, pas l'exhaustivité de la détection.
 - **Modèles non signés à ce jour.** Le mécanisme de vérification Ed25519 est

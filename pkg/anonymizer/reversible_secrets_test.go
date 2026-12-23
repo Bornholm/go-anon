@@ -312,8 +312,8 @@ func TestReversibleSecrets_RestoredSessionKnowsItsSecrets(t *testing.T) {
 	}
 
 	state := session.State()
-	if state.Version != SessionStateVersion || len(state.Secrets) != 1 || state.Secrets[0] != "Jupiter" {
-		t.Fatalf("state = version %d, secrets %v ; want version %d and the secret listed", state.Version, state.Secrets, SessionStateVersion)
+	if state.Version != sessionStateVersionWithSecrets || len(state.Secrets) != 1 || state.Secrets[0] != "Jupiter" {
+		t.Fatalf("state = version %d, secrets %v ; want version %d and the secret listed", state.Version, state.Secrets, sessionStateVersionWithSecrets)
 	}
 	restored, err := NewSessionFromState(state)
 	if err != nil {
@@ -370,7 +370,7 @@ func TestReversibleSecrets_SecretAfterAnOrdinaryEntityOfTheSameForm(t *testing.T
 	if len(result.Mapping) != 1 {
 		t.Errorf("mapping = %v, want a single entry", result.Mapping)
 	}
-	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+	if st := session.State(); st.Version != sessionStateVersionWithSecrets || len(st.Secrets) != 1 {
 		t.Errorf("state = version %d, secrets %v ; want the surface listed as a secret", st.Version, st.Secrets)
 	}
 }
@@ -412,7 +412,7 @@ func TestReversibleSecrets_SecretBeforeAnOrdinaryEntityOfTheSameForm(t *testing.
 				t.Errorf("consistent=%v: l'entité %s porte la valeur du secret dans Result.Entities", consistent, e.Type)
 			}
 		}
-		if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+		if st := session.State(); st.Version != sessionStateVersionWithSecrets || len(st.Secrets) != 1 {
 			t.Errorf("consistent=%v: state = version %d, secrets %v ; want the surface listed as a secret", consistent, st.Version, st.Secrets)
 		}
 	}
@@ -451,7 +451,7 @@ func TestReversibleSecrets_OrdinaryEntityAfterASecretOfThePreviousCall(t *testin
 	if len(session.Mapping) != 1 {
 		t.Errorf("mapping de session = %v, want une seule entrée", session.Mapping)
 	}
-	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+	if st := session.State(); st.Version != sessionStateVersionWithSecrets || len(st.Secrets) != 1 {
 		t.Errorf("state = version %d, secrets %v ; want la forme toujours secrète", st.Version, st.Secrets)
 	}
 }
@@ -506,7 +506,7 @@ func TestReversibleSecrets_RedactDroppedOrdinaryKeepsTheSecret(t *testing.T) {
 			t.Errorf("l'entité %s porte la valeur d'un secret de la session dans Result.Entities", e.Type)
 		}
 	}
-	if st := session.State(); st.Version != SessionStateVersion || len(st.Secrets) != 1 {
+	if st := session.State(); st.Version != sessionStateVersionWithSecrets || len(st.Secrets) != 1 {
 		t.Errorf("state = version %d, secrets %v ; want the secret kept", st.Version, st.Secrets)
 	}
 }

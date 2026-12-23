@@ -126,6 +126,109 @@ L'ancien format `[TYPE_N]` reste accessible via `WithLegacyPlaceholders()`.
 Attention, c'est un changement incompatible : les consommateurs qui parsent
 `[PERSON_1]` doivent migrer ou activer cette option.
 
+## Variantes d'un même nom
+
+Par défaut, chaque forme de surface a son placeholder : « Erwan Kerjean » et
+« Kerjean » en reçoivent deux, et le modèle ne peut pas relier une question sur
+« Kerjean » à la ligne d'un tableau qui cite « Erwan Kerjean ».
+`Config.MergeNameVariants` donne au nom de famille seul le placeholder du nom
+complet, à la casse près (« Kerjean », « KERJEAN », « kerjean »).
+`Config.MergeFirstNames` étend la règle au prénom seul (« Erwan ») : un prénom
+courant désigne plus souvent quelqu'un d'autre, d'où une option distincte.
+
+```go
+anon := goanon.NewAnonymizer(rec, goanon.Config{
+	Strategy:          goanon.TagReplace,
+	ConsistentMap:     true,
+	MergeNameVariants: true,
+})
+```
+
+Ce qui est rapproché :
+
+- une PER d'un seul mot, quand ce mot est le dernier mot (ou, avec
+  `MergeFirstNames`, un autre mot à majuscule) d'**un seul** nom complet connu ;
+- dans un appel, quel que soit l'ordre : « Kerjean… puis Erwan Kerjean » donne
+  un seul placeholder, numéroté à la première mention ;
+- dans une `Session`, d'un segment à l'autre : la session retient les noms
+  complets vus, et les transmet par `SessionState` (version 3).
+
+Ce qui ne l'est pas :
+
+- un mot porté par deux noms complets distincts (« Erwan Kerjean » et « Anne
+  Kerjean ») : « Kerjean » seul garde son placeholder. Un homonyme arrivé dans
+  un segment ultérieur défait le rapprochement pour la suite ;
+- une forme qu'un segment précédent a déjà placée pour elle-même : le texte déjà
+  rendu ne change pas. Pour la rapprocher aussi, détecter d'abord tous les
+  segments (`Anonymizer.Detect`), amorcer la session avec
+  `Session.PrimeNames(entités)`, puis anonymiser ;
+- une forme de secret réversible, une entité d'un autre type que PER, même de
+  la forme d'une variante (« Kerjean » détecté en LOC garde son placeholder et
+  se restitue « Kerjean »), les pronoms, surnoms et diminutifs ;
+- les particules, même avec une majuscule (« Le » de « Marie Le Goff », « De »,
+  « Van »…) : ce ne sont pas des mots de nom. Un nom composé à particule
+  (« Le Goff ») n'est pas un nom complet : « Goff » seul ne lui est pas
+  rapproché. Il porte pourtant « Goff », qu'il rend ambigu face à une autre
+  personne (« Marie Le Goff ») ;
+- sous les stratégies `hash` et `redact`, et sans `ConsistentMap` : l'option
+  est sans effet.
+
+La restitution rend le nom complet : le placeholder d'une variante restitue
+« Erwan Kerjean » là où le texte disait « Kerjean ». C'est voulu pour une
+réponse de modèle ; pour un document restauré par son mapping (`anon-doc
+-save-mapping`), le texte restauré n'est plus identique à l'original, raison
+pour laquelle l'option est désactivée par défaut. Avec `WithIndexKey`, une
+variante prend l'index de son nom complet ; une requête qui ne cite que le nom
+seul, sans le nom complet, lui donne l'index de sa propre forme.
+
+Le rapprochement dépend du type que le détecteur donne à chaque forme. Le CRF
+`fr` prend volontiers une raison sociale pour une personne (« Menuiserie
+Kerjean » en PER) : « Kerjean » est alors porté par deux PER, jugé ambigu, et
+plus rien n'est rapproché. `WithOrganizationReclassify()` reclasse en ORG une
+PER dont le premier mot est un nom de commerce ou de profession (« Menuiserie »,
+« Garage », « Cabinet »…) ou qui contient une forme juridique (« SARL »,
+« SCI »…). Les listes sont `DefaultOrganizationPrefixes()` et
+`DefaultLegalForms()`, qui en rendent une copie ;
+`OrganizationReclassifyFilter(préfixes, formes)` en prend d'autres. Le CRF
+classe aussi parfois le nom seul en LOC (« l'atelier Kerjean ») : un LOC n'est
+jamais rapproché d'une PER, et ce cas reste ouvert.
+
+La session retient les noms complets, et les noms composés à particule, dans
+une table qui contient des données personnelles : elle vit jusqu'à `Close()` et figure dans le `SessionState`.
+`PrimeNames` y écrit toujours, que l'anonymiseur rapproche les noms ou non : ne
+l'appeler que pour un anonymiseur qui a `MergeNameVariants`. `SetMaxEntities`
+borne aussi cette table : `Anonymize` et `PrimeNames` refusent avec
+`ErrSessionFull` un appel qui la ferait dépasser. Un `SessionState` de version
+1 ou 2 qui porte des noms est refusé (`ErrInvalidSessionState`).
+
+Le rapprochement approximatif, avec ou sans cette option, réduit toute suite
+d'espaces à une espace : « Erwan Kerjean » écrit avec une espace double ou
+insécable, fréquent à l'extraction d'un PDF ou d'un DOCX, est la même valeur et
+porte le même placeholder. Sous `WithIndexKey`, l'index d'une forme qui
+contient de telles espaces change donc une fois par rapport aux versions
+précédentes.
+
+`ConsistencyPass` remplace aussi les mots d'un nom complet que le détecteur a
+manqués ailleurs (« Kerjean » seul après « Erwan Kerjean »), avec ou sans
+`MergeNameVariants`. Deux cas restent en clair, par prudence :
+
+- un nom de famille porté par deux noms distincts, nom composé à particule
+  compris (« Marie Le Goff » et « Le Goff ») : ses occurrences seules non
+  détectées pourraient désigner l'un ou l'autre. Un nom de famille courant
+  (« Martin ») tombe souvent dans ce cas ; seul le détecteur, ou la
+  vérification stricte, les couvre ;
+- une particule (« Le », « De ») : la remplacer masquerait chaque article du
+  texte.
+
+Une forme détectée seule (« Dupont » en PER) garde, pour ses occurrences
+manquées, son propre placeholder plutôt que celui du nom complet qui contient
+le même mot.
+
+Le CRF découpe ses séquences aux fins de ligne et de phrase, pas aux
+tabulations : dans un tableau collé en texte, « Jean Dupont⇥Rennes » peut sortir
+en une seule entité. `SeparatorSplitFilter()` (à passer à `WithPostFilters`)
+coupe une entité à la tabulation, à « | » et au retour à la ligne.
+
 ## Stratégie `redact` (caviardage)
 
 L'entité est remplacée par un bloc de `█` dont la longueur est **tirée
