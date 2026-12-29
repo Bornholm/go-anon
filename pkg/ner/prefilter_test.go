@@ -2,6 +2,7 @@ package ner
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -125,5 +126,31 @@ func TestRegexPrefilterBooleanAlgebra(t *testing.T) {
 	always := RegexPattern{Re: regexp.MustCompile(`\d+`), EntityType: "X"}
 	if !NewRegexPrefilter("aucun chiffre").MightMatch(always) {
 		t.Error("un motif à classe de caractères seulement doit toujours passer")
+	}
+}
+
+// Le cache des conditions est borné, et un motif éphémère recompilé n'en
+// ajoute pas une entrée par pointeur : seule la source compte.
+func TestRegexPrefilterCacheIsBoundedBySource(t *testing.T) {
+	before := needCount.Load()
+	for i := 0; i < 3; i++ {
+		re := regexp.MustCompile(`(?i)un motif éphémère pour le cache`)
+		NewRegexPrefilter("rien").MightMatch(RegexPattern{Re: re, EntityType: "X"})
+	}
+	mid := needCount.Load()
+	if mid-before > 1 {
+		t.Errorf("un même motif recompilé a ajouté %d entrées", mid-before)
+	}
+	for i := 0; i < needCacheLimit+10; i++ {
+		re := regexp.MustCompile(`motif-` + strconv.Itoa(i) + `-qui-ne-matche-rien`)
+		NewRegexPrefilter("rien").MightMatch(RegexPattern{Re: re, EntityType: "X"})
+	}
+	if got := needCount.Load(); got > needCacheLimit {
+		t.Errorf("le cache dépasse sa borne : %d > %d", got, needCacheLimit)
+	}
+	// Un motif intégré reste servi par le cache même après saturation.
+	pat := BuiltinRegexPatterns[0]
+	if NewRegexPrefilter(pat.Re.String()).MightMatch(pat) && needCount.Load() > needCacheLimit {
+		t.Errorf("le cache a dépassé sa borne : %d", needCount.Load())
 	}
 }

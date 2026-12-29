@@ -5,6 +5,7 @@ import (
 	"regexp/syntax"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -90,17 +91,34 @@ type needNode struct {
 	subs   []needNode
 }
 
-// needCache associe à un motif compilé sa condition nécessaire, calculée une
-// fois. La clé est le *regexp.Regexp : les motifs intégrés sont compilés une
-// fois pour toutes et partagés.
-var needCache sync.Map
+// needCache associe à un motif sa condition nécessaire, calculée une fois. La
+// clé est la source du motif et non le *regexp.Regexp : un appelant qui
+// recompile ses motifs (règles par tenant, rechargement de configuration)
+// n'ajoute pas d'entrée par pointeur, et un motif éphémère ne laisse pas son
+// programme compilé retenu par le cache.
+//
+// Le cache est borné : au-delà de needCacheLimit entrées, un motif inconnu est
+// analysé à chaque fois sans être retenu. Les motifs intégrés y entrent au
+// premier usage et y restent.
+const needCacheLimit = 1024
+
+var (
+	needCache sync.Map // map[string]needNode
+	needCount atomic.Int64
+)
 
 func patternNeed(re *regexp.Regexp) needNode {
-	if v, ok := needCache.Load(re); ok {
-		return *v.(*needNode)
+	key := re.String()
+	if v, ok := needCache.Load(key); ok {
+		return v.(needNode)
 	}
 	n := computeNeed(re)
-	needCache.Store(re, &n)
+	if needCount.Load() >= needCacheLimit {
+		return n
+	}
+	if _, loaded := needCache.LoadOrStore(key, n); !loaded {
+		needCount.Add(1)
+	}
 	return n
 }
 
