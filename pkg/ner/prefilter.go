@@ -105,6 +105,11 @@ const needCacheLimit = 1024
 
 // builtinNeedSources contient la source des motifs intégrés et des motifs de
 // secrets, épinglés dans le cache.
+//
+// Invariant : chaque liste de motifs fournie par la bibliothèque doit y être
+// ajoutée. Une liste oubliée n'est pas une erreur de correction — ses motifs
+// restent servis par le cache borné, comme ceux d'un appelant — seulement une
+// protection perdue : un appelant aux motifs éphémères peut les en évincer.
 var builtinNeedSources = func() map[string]struct{} {
 	sources := make(map[string]struct{})
 	add := func(patterns []RegexPattern) {
@@ -120,7 +125,7 @@ var builtinNeedSources = func() map[string]struct{} {
 }()
 
 type needStore struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries map[string]needNode
 	ring    []string // sources des motifs d'appelant, dans l'ordre d'insertion
 	next    int      // prochaine entrée du ring à céder
@@ -130,13 +135,24 @@ func newNeedStore() *needStore {
 	return &needStore{entries: make(map[string]needNode)}
 }
 
+// reset vide le cache. Réservé aux tests : un motif épinglé y est recalculé au
+// prochain appel. La méthode prend le verrou plutôt que de réassigner la
+// variable, qu'un autre test pourrait lire en parallèle.
+func (s *needStore) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries = make(map[string]needNode)
+	s.ring = nil
+	s.next = 0
+}
+
 var needCache = newNeedStore()
 
 func patternNeed(re *regexp.Regexp) needNode {
 	key := re.String()
-	needCache.mu.Lock()
+	needCache.mu.RLock()
 	n, ok := needCache.entries[key]
-	needCache.mu.Unlock()
+	needCache.mu.RUnlock()
 	if ok {
 		return n
 	}
@@ -372,21 +388,25 @@ func (n needNode) equal(o needNode) bool {
 
 // RegexPrefilter évalue sur un texte donné si un motif peut y trouver un
 // match. Le texte replié n'est calculé que si un motif en a besoin.
+//
+// Un RegexPrefilter est sûr en concurrence : plusieurs goroutines peuvent
+// appeler MightMatch sur le même préfiltre (le repli du texte est calculé une
+// fois). Il porte un compteur non copiable : créer un préfiltre par texte avec
+// NewRegexPrefilter et le passer par pointeur.
 type RegexPrefilter struct {
-	text   string
-	folded string
-	ready  bool
+	text     string
+	foldOnce sync.Once
+	folded   string
 }
 
 func (f *RegexPrefilter) foldText() string {
-	if !f.ready {
-		f.folded, f.ready = foldString(f.text), true
-	}
+	f.foldOnce.Do(func() { f.folded = foldString(f.text) })
 	return f.folded
 }
 
 // NewRegexPrefilter prépare le préfiltre d'un texte. Plusieurs motifs peuvent
-// ensuite être testés sans recalculer le repli du texte.
+// ensuite être testés sans recalculer le repli du texte, y compris depuis
+// plusieurs goroutines.
 func NewRegexPrefilter(text string) *RegexPrefilter {
 	return &RegexPrefilter{text: text}
 }
