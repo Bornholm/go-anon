@@ -321,8 +321,9 @@ func scanKnownEntities(text string, res *Result, safe []bool, report *Verificati
 // chevauchant une zone sûre sont ignorés : c'est ce qui évite qu'un digest
 // hexadécimal ou un placeholder soit compté comme un identifiant résiduel.
 func scanPatterns(text string, safe []bool, patterns []ner.RegexPattern, report *VerificationReport) {
+	prefilter := ner.NewRegexPrefilter(text)
 	for _, p := range patterns {
-		if p.Re == nil {
+		if p.Re == nil || !prefilter.MightMatch(p) {
 			continue
 		}
 		for _, m := range p.Re.FindAllStringSubmatchIndex(text, -1) {
