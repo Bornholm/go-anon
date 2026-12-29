@@ -5,7 +5,6 @@ import (
 	"regexp/syntax"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -97,28 +96,69 @@ type needNode struct {
 // n'ajoute pas d'entrée par pointeur, et un motif éphémère ne laisse pas son
 // programme compilé retenu par le cache.
 //
-// Le cache est borné : au-delà de needCacheLimit entrées, un motif inconnu est
-// analysé à chaque fois sans être retenu. Les motifs intégrés y entrent au
-// premier usage et y restent.
+// Les motifs intégrés sont épinglés : ils restent servis par le cache quelle
+// que soit la charge. Les motifs fournis par l'appelant sont bornés à
+// needCacheLimit entrées, la plus ancienne cédant la place à une nouvelle, si
+// bien qu'un appelant aux motifs éphémères ne peut pas en priver les motifs
+// intégrés.
 const needCacheLimit = 1024
 
-var (
-	needCache sync.Map // map[string]needNode
-	needCount atomic.Int64
-)
+// builtinNeedSources contient la source des motifs intégrés et des motifs de
+// secrets, épinglés dans le cache.
+var builtinNeedSources = func() map[string]struct{} {
+	sources := make(map[string]struct{})
+	add := func(patterns []RegexPattern) {
+		for _, p := range patterns {
+			if p.Re != nil {
+				sources[p.Re.String()] = struct{}{}
+			}
+		}
+	}
+	add(BuiltinRegexPatterns)
+	add(SecretPatterns())
+	return sources
+}()
+
+type needStore struct {
+	mu      sync.Mutex
+	entries map[string]needNode
+	ring    []string // sources des motifs d'appelant, dans l'ordre d'insertion
+	next    int      // prochaine entrée du ring à céder
+}
+
+func newNeedStore() *needStore {
+	return &needStore{entries: make(map[string]needNode)}
+}
+
+var needCache = newNeedStore()
 
 func patternNeed(re *regexp.Regexp) needNode {
 	key := re.String()
-	if v, ok := needCache.Load(key); ok {
-		return v.(needNode)
-	}
-	n := computeNeed(re)
-	if needCount.Load() >= needCacheLimit {
+	needCache.mu.Lock()
+	n, ok := needCache.entries[key]
+	needCache.mu.Unlock()
+	if ok {
 		return n
 	}
-	if _, loaded := needCache.LoadOrStore(key, n); !loaded {
-		needCount.Add(1)
+	n = computeNeed(re)
+	_, pinned := builtinNeedSources[key]
+	needCache.mu.Lock()
+	defer needCache.mu.Unlock()
+	if _, ok := needCache.entries[key]; ok {
+		return needCache.entries[key]
 	}
+	if pinned {
+		needCache.entries[key] = n
+		return n
+	}
+	if len(needCache.ring) < needCacheLimit {
+		needCache.ring = append(needCache.ring, key)
+	} else {
+		delete(needCache.entries, needCache.ring[needCache.next])
+		needCache.ring[needCache.next] = key
+		needCache.next = (needCache.next + 1) % needCacheLimit
+	}
+	needCache.entries[key] = n
 	return n
 }
 
