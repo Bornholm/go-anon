@@ -32,6 +32,7 @@ type anonymizeParams struct {
 	verify         bool
 	strictVerify   bool
 	verifyPatterns []ner.RegexPattern
+	verifyCache    VerificationCache
 
 	// extraEntities : entités détectées hors de cet appel, à unioner avec celles
 	// du recognizer (cf. WithAdditionalEntities).
@@ -378,6 +379,20 @@ func WithStrictVerification() AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.verify = true
 		p.strictVerify = true
+	}
+}
+
+// WithVerificationCache makes the verification answer from cache when the very
+// same input was already verified (see VerifyWithCache). A nil cache verifies
+// every time, as without the option.
+//
+// It spares a caller replaying the same texts (an agent sends its whole
+// history back on every turn) from re-running the verification, and changes
+// nothing it reports: an entry only gives back the report a full verification
+// of the same material produced.
+func WithVerificationCache(cache VerificationCache) AnonymizeOption {
+	return func(p *anonymizeParams) {
+		p.verifyCache = cache
 	}
 }
 

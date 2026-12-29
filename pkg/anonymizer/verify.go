@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -138,22 +139,112 @@ func DefaultVerifyPatterns() []ner.RegexPattern {
 	return patterns
 }
 
+// VerificationCache remembers the report produced for one verification
+// material, so that a caller who replays the same texts (an agent sends its
+// whole history back on every turn) does not verify them again.
+//
+// The key is a digest of everything the verification reads, computed with a
+// key that never leaves this package: a cache sees no text and learns nothing
+// about the texts that were verified. NewVerificationCache returns an in-memory
+// implementation; a caller can supply its own, keeping the reports where it
+// likes.
+//
+// The key depends on a secret drawn when the process starts: a cache that
+// outlives the process (persisted, or shared between replicas) never matches
+// and must not be relied on to hit.
+type VerificationCache interface {
+	Lookup(key VerificationKey) (*VerificationReport, bool)
+	Store(key VerificationKey, report *VerificationReport)
+}
+
 // Verify recontrôle une sortie anonymisée avec les patterns par défaut.
 func Verify(original string, res *Result) *VerificationReport {
 	return VerifyWithPatterns(original, res, DefaultVerifyPatterns())
 }
 
 // VerifyWithPatterns recontrôle une sortie anonymisée.
+func VerifyWithPatterns(original string, res *Result, patterns []ner.RegexPattern) *VerificationReport {
+	return VerifyWithCache(original, res, patterns, nil)
+}
+
+// VerifyWithCache is VerifyWithPatterns, answering from cache when the very
+// same input was already verified.
+//
+// The cache is optional: nil verifies as VerifyWithPatterns does. It is
+// trusted to give back, for a key, the report stored under that key and
+// nothing else; regarding a different input, a cache therefore needs the key
+// of everything the verification reads, which is what VerificationKey is.
+func VerifyWithCache(original string, res *Result, patterns []ner.RegexPattern, cache VerificationCache) *VerificationReport {
+	return verifyWithCache(original, res, patterns, cache)
+}
+
+// verifyWithCache runs the verification, answering from cache if it can.
+func verifyWithCache(original string, res *Result, patterns []ner.RegexPattern, cache VerificationCache) *VerificationReport {
+	if res == nil {
+		return &VerificationReport{}
+	}
+	var key VerificationKey
+	if cache != nil {
+		key = digestVerifyMaterial(original, res, patterns)
+		if report, ok := cache.Lookup(key); ok && report != nil {
+			// A copy: the cache's own report stays untouched by the caller.
+			return cloneReport(report)
+		}
+	}
+	report := verifyReport(original, res, patterns)
+	if cache != nil {
+		cache.Store(key, report)
+	}
+	return report
+}
+
+func cloneReport(report *VerificationReport) *VerificationReport {
+	clone := &VerificationReport{}
+	if len(report.Leaks) > 0 {
+		clone.Leaks = append([]Leak(nil), report.Leaks...)
+	}
+	return clone
+}
+
+// verifyMaterial renders one verification input as length-prefixed fields.
+func digestVerifyMaterial(original string, res *Result, patterns []ner.RegexPattern) VerificationKey {
+	fields := make([]string, 0, 8+2*len(res.OriginalToPlaceholder)+2*len(res.Entities)+3*len(patterns))
+	// A version tags the material: a later change to what the verification
+	// reads invalidates the entries of a running process as well.
+	fields = append(fields, "verify-v1", original, res.Text)
+
+	surfaces := make([]string, 0, len(res.OriginalToPlaceholder))
+	for surface := range res.OriginalToPlaceholder {
+		surfaces = append(surfaces, surface)
+	}
+	sort.Strings(surfaces)
+	for _, surface := range surfaces {
+		fields = append(fields, surface, res.OriginalToPlaceholder[surface])
+	}
+
+	// scanKnownEntities keeps the first type found for a surface, and
+	// reads nothing else of an entity.
+	for _, e := range res.Entities {
+		fields = append(fields, e.Text, string(e.Type))
+	}
+	for _, p := range patterns {
+		expr := ""
+		if p.Re != nil {
+			expr = p.Re.String()
+		}
+		fields = append(fields, expr, strconv.Itoa(p.Submatch), string(p.EntityType))
+	}
+	return digestVerifyMaterialFields(fields)
+}
+
+// verifyReport runs the verification, without any cache.
 //
 // La méthode raisonne par « zones sûres » : les spans occupés par un
 // remplacement (placeholder, caviardage, hash) sont exclus du scan. Contrôler
 // une liste de formes autorisées serait fragile ; exclure les zones que
 // l'anonymiseur a lui-même écrites l'est beaucoup moins.
-func VerifyWithPatterns(original string, res *Result, patterns []ner.RegexPattern) *VerificationReport {
+func verifyReport(original string, res *Result, patterns []ner.RegexPattern) *VerificationReport {
 	report := &VerificationReport{}
-	if res == nil {
-		return report
-	}
 	text := res.Text
 
 	// 1. Intégrité d'encodage : une corruption UTF-8 trahit un remplacement
