@@ -217,6 +217,19 @@ En mode strict, `anon-doc` n'écrit aucun fichier de sortie si un segment fuit,
 et le serveur répond `422` sans corps anonymisé. Sans `-strict`, le rapport part
 sur stderr (comptes par nature de fuite, jamais de contenu).
 
+Un appelant qui rejoue les mêmes textes (un agent renvoie tout son historique à
+chaque tour) peut faire répondre la vérification depuis un cache :
+`goanon.WithVerificationCache(cache)`, le cache étant créé par
+`anonymizer.NewVerificationCache(maxBytes, ttl)`. La clé est une empreinte du
+matériau de vérification, calculée avec un secret tiré au démarrage du
+processus : le cache ne voit aucun texte et une entrée ne vaut que dans le
+processus qui l'a produite. Un appel ne produit un hit que si ses placeholders
+sont ceux de l'appel précédent : même `Session` (ou même nonce restauré par
+`NewSessionFromState`) **et** `Config{ConsistentMap: true}` (ou une stratégie
+déterministe : `hash`, ou `WithIndexKey` avec un nonce stable) ; avec la
+configuration par défaut les indices avancent d'un appel à l'autre et chaque
+appel manque.
+
 Le jeu de motifs re-passé sur la sortie est indépendant de la configuration du
 `Recognizer`. Si le pipeline n'a pas activé `WithBuiltinRegexPatterns()`, les
 e-mails restés en clair _seront_ signalés, ils sont bien là. Pour restreindre la

@@ -40,16 +40,15 @@ type verifyCache struct {
 
 type verifyCacheEntry struct {
 	key      VerificationKey
-	leaks    []Leak
+	report   *VerificationReport
 	size     int
 	lastRead time.Time
 }
 
 // NewVerificationCache returns a verification cache for WithVerificationCache:
-// it keeps at
-// most maxBytes of reports (roughly 40 bytes per leak plus about 220 bytes of
-// entry overhead, so the real cost may run a little above maxBytes) for about
-// ttl since each was last read.
+// it keeps at most maxBytes of reports (roughly 40 bytes per leak plus 240
+// bytes of entry overhead, a deliberate overestimate so that the real cost
+// stays under maxBytes) for about ttl since each was last read.
 //
 // It returns nil for a cache with no room, which disables the caching.
 func NewVerificationCache(maxBytes int, ttl time.Duration) VerificationCache {
@@ -80,20 +79,23 @@ func (c *verifyCache) Lookup(key VerificationKey) (*VerificationReport, bool) {
 	entry.lastRead = now
 	c.recent.MoveToFront(elem)
 	// Never modified once stored: readable without the lock.
-	leaks := entry.leaks
+	report := entry.report
 	c.mu.Unlock()
 
-	return &VerificationReport{Leaks: append([]Leak(nil), leaks...)}, true
+	return report.clone(), true
 }
 
 // Store keeps the report under key, as it is now: editing it afterwards does
-// not change what the cache gives back.
+// not change what the cache gives back. The whole report is kept, not its
+// leaks alone, so that a field added to VerificationReport reaches a hit too.
 func (c *verifyCache) Store(key VerificationKey, report *VerificationReport) {
-	var leaks []Leak
-	if report != nil && len(report.Leaks) > 0 {
-		leaks = append([]Leak(nil), report.Leaks...)
+	var stored *VerificationReport
+	if report != nil {
+		stored = report.clone()
+	} else {
+		stored = &VerificationReport{}
 	}
-	size := verifyCacheEntryOverhead + leakBytes(leaks)
+	size := verifyCacheEntryOverhead + leakBytes(stored.Leaks)
 	if size > c.maxBytes {
 		return
 	}
@@ -104,7 +106,7 @@ func (c *verifyCache) Store(key VerificationKey, report *VerificationReport) {
 	if elem, ok := c.entries[key]; ok {
 		c.remove(elem)
 	}
-	c.entries[key] = c.recent.PushFront(&verifyCacheEntry{key: key, leaks: leaks, size: size, lastRead: now})
+	c.entries[key] = c.recent.PushFront(&verifyCacheEntry{key: key, report: stored, size: size, lastRead: now})
 	c.bytes += size
 	c.evict(now)
 }

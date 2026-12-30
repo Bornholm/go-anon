@@ -392,11 +392,16 @@ func WithStrictVerification() AnonymizeOption {
 // of the same material produced. Like WithVerification it turns the
 // verification on when it was off.
 //
-// The material includes the placeholders the call produced. A caller whose
-// placeholders change between two calls (a new Session per call, or the
-// default session whose nonce is drawn per call) therefore gets no hit: to
-// reuse entries across calls, share one Session (WithSession) or restore the
-// same nonce with NewSessionFromState.
+// The material includes the placeholders the call produced, so a hit needs two
+// calls to produce the same ones: a text whose placeholders change from one
+// call to the next always misses. Without a Session the nonce is drawn per
+// call, so every call misses. Sharing one Session (WithSession) or restoring
+// the same nonce with NewSessionFromState keeps the nonce stable, but the
+// indices still follow the session counters unless the Anonymizer has
+// Config{ConsistentMap: true} — or the strategy produces deterministic
+// replacements (Hash, WithIndexKey). Both are needed for a hit: a shared
+// Session and Config{ConsistentMap: true} (or a deterministic strategy), and
+// a cache shared between the calls.
 func WithVerificationCache(cache VerificationCache) AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.verify = true

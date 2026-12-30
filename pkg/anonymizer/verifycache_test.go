@@ -40,19 +40,21 @@ type identifyingCache struct {
 	report *VerificationReport
 }
 
+// It honours the interface contract: Lookup hands out a copy, Store keeps its
+// own snapshot.
 func (c *identifyingCache) Lookup(VerificationKey) (*VerificationReport, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.report == nil {
 		return nil, false
 	}
-	return c.report, true
+	return c.report.clone(), true
 }
 
 func (c *identifyingCache) Store(_ VerificationKey, report *VerificationReport) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.report = report
+	c.report = report.clone()
 }
 
 // testedCacheUses caches nothing: it must never be reached.
@@ -165,6 +167,27 @@ func TestVerifyCache_FieldsAreNotAmbiguous(t *testing.T) {
 	b := digestVerifyMaterial("a", &Result{Text: "bc"}, patterns)
 	if a == b {
 		t.Fatal("moving a character between two fields left the key unchanged")
+	}
+}
+
+// With the default Config the counters of the shared session move on to the
+// next index on every call: the placeholders, and with them the material,
+// differ and no entry is reused. ConsistentMap is what makes a replay hit.
+func TestVerifyCache_DefaultConfigMissesOnAReplay(t *testing.T) {
+	entities := []ner.Entity{
+		{Text: "Jean Dupont", Type: ner.TypePER, Start: 0, End: 11, Confidence: 1.0},
+	}
+	cache := &countingCache{VerificationCache: NewVerificationCache(1<<20, time.Hour)}
+	anonymizer := New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace})
+	session := NewSession()
+
+	for range 2 {
+		if _, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache), WithSession(session)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cache.lookups != 2 || cache.stores != 2 {
+		t.Fatalf("lookups=%d stores=%d, want two misses: without ConsistentMap the indices keep moving", cache.lookups, cache.stores)
 	}
 }
 
@@ -394,16 +417,40 @@ func TestVerifyCache_StoreReplacesTheSameKey(t *testing.T) {
 	cache := NewVerificationCache(1<<20, time.Hour)
 	key := VerificationKey{7}
 	cache.Store(key, &VerificationReport{Leaks: []Leak{{Kind: LeakRegexHit, Start: 0, End: 1}}})
-	cache.Store(key, &VerificationReport{Leaks: []Leak{
+	stored := &VerificationReport{Leaks: []Leak{
 		{Kind: LeakKnownEntity, Start: 2, End: 3},
 		{Kind: LeakRegexHit, Start: 4, End: 5},
-	}})
+	}}
+	cache.Store(key, stored)
+	// Editing the report handed to Store must not reach the entry.
+	stored.Leaks[0].End = 99
+	stored.Leaks = stored.Leaks[:1]
 	report, ok := cache.Lookup(key)
 	if !ok {
 		t.Fatal("the entry is missing")
 	}
-	if len(report.Leaks) != 2 || report.Leaks[0].Kind != LeakKnownEntity {
-		t.Fatalf("report = %v, want the second one stored", report.Leaks)
+	if len(report.Leaks) != 2 || report.Leaks[0].Kind != LeakKnownEntity || report.Leaks[0].End != 3 {
+		t.Fatalf("report = %v, want the second one stored, untouched", report.Leaks)
+	}
+}
+
+// A report stored under a key is kept whole, not reduced to its leaks: a field
+// added later to VerificationReport would reach a hit as well.
+func TestVerifyCache_KeepsTheWholeReport(t *testing.T) {
+	cache := NewVerificationCache(1<<20, time.Hour)
+	key := VerificationKey{9}
+	empty := &VerificationReport{}
+	cache.Store(key, empty)
+	got, ok := cache.Lookup(key)
+	if !ok {
+		t.Fatal("the entry is missing")
+	}
+	if got == empty {
+		t.Fatal("Lookup returned the stored report itself, not a copy")
+	}
+	entry := cache.(*verifyCache).entries[key].Value.(*verifyCacheEntry)
+	if entry.report == empty || entry.report == got {
+		t.Fatal("the cache does not hold a snapshot of its own")
 	}
 }
 
