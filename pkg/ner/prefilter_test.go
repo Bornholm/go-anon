@@ -226,10 +226,35 @@ func TestRegexPrefilterPreservesBuiltinAndSecretMatches(t *testing.T) {
 			}
 			// L'entrée du cache suit la source du motif, et les motifs de la
 			// bibliothèque y restent épinglés.
-			if _, ok := needCache.entries[p.Re.String()]; !ok {
+			needCache.mu.RLock()
+			_, cached := needCache.entries[p.Re.String()]
+			needCache.mu.RUnlock()
+			if !cached {
 				t.Errorf("motif %q absent du cache des conditions", p.Re.String())
 			}
 		}
+	}
+
+	// Un préfiltre toujours vrai passerait tout le contrôle ci-dessus : on
+	// fixe aussi le sens attendu, quelques motifs intégrés écartés sur un
+	// texte neutre. Ce sont des conditions nécessaires dérivées de leur AST
+	// (littéral requis absent), pas des heuristiques.
+	neutral := NewRegexPrefilter("rien qui matche ici")
+	for _, p := range patterns {
+		if p.Re == nil {
+			continue
+		}
+		switch p.Re.String() {
+		case reAWSKeyID.String(), reJWT.String(), reOpenAIKey.String():
+			if neutral.MightMatch(p) {
+				t.Errorf("motif %q gardé sur un texte sans son littéral requis", p.Re.String())
+			}
+		}
+	}
+	// La condition dérivée n'est pas un ensemble de motifs écrits à la main :
+	// un motif à littéral absent est écarté aussi.
+	if neutral.MightMatch(RegexPattern{Re: regexp.MustCompile(`IBAN`), EntityType: "X"}) {
+		t.Error("un motif à littéral absent doit être écarté")
 	}
 }
 
