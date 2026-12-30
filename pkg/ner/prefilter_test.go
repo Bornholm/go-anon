@@ -240,16 +240,21 @@ func TestRegexPrefilterPreservesBuiltinAndSecretMatches(t *testing.T) {
 	// texte neutre. Ce sont des conditions nécessaires dérivées de leur AST
 	// (littéral requis absent), pas des heuristiques.
 	neutral := NewRegexPrefilter("rien qui matche ici")
+	skipped := 0
 	for _, p := range patterns {
 		if p.Re == nil {
 			continue
 		}
 		switch p.Re.String() {
 		case reAWSKeyID.String(), reJWT.String(), reOpenAIKey.String():
+			skipped++
 			if neutral.MightMatch(p) {
 				t.Errorf("motif %q gardé sur un texte sans son littéral requis", p.Re.String())
 			}
 		}
+	}
+	if skipped != 3 {
+		t.Fatalf("expected the three built-in secret patterns to be exercised, got %d", skipped)
 	}
 	// La condition dérivée n'est pas un ensemble de motifs écrits à la main :
 	// un motif à littéral absent est écarté aussi.
