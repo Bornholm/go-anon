@@ -44,8 +44,8 @@ func findCanonicalReference(text string, covered []bool, entries []canonicalEntr
 	return repls
 }
 
-// testEntries builds the entries of forms, longest first as ConsistencyPass
-// sorts them, one in four compared exactly.
+// testEntries builds the entries of forms as ConsistencyPass sorts them, one in
+// four compared exactly.
 func testEntries(forms []string) []canonicalEntry {
 	entries := make([]canonicalEntry, 0, len(forms))
 	for i, form := range forms {
@@ -55,7 +55,7 @@ func testEntries(forms []string) []canonicalEntry {
 		}
 		entries = append(entries, e)
 	}
-	slices.SortStableFunc(entries, func(a, b canonicalEntry) int { return len(b.substr) - len(a.substr) })
+	sortCanonical(entries)
 	return entries
 }
 
@@ -88,6 +88,32 @@ func TestFindCanonical_KeepsTheUnusualMatches(t *testing.T) {
 				t.Errorf("%d occurrences, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// A secret and an ordinary value of the same form: the exact one is tried
+// first, the other one takes the case variants.
+func TestFindCanonical_ExactFormFirst(t *testing.T) {
+	entries := []canonicalEntry{{substr: "azerty", placeholder: "<other>"}, {substr: "azerty", placeholder: "<secret>", exact: true}}
+	sortCanonical(entries)
+	text := "azerty Azerty"
+	assertSameAsReference(t, text, make([]bool, len(text)), entries)
+	got := applyReplacements(text, findCanonical(text, make([]bool, len(text)), entries))
+	if want := "<secret> <other>"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// An exact form is indexed whatever it holds, unless it starts with an invalid
+// byte: that byte can be the first half of a rune of the text.
+func TestCanonicalIndex_ExactForms(t *testing.T) {
+	for form, indexed := range map[string]bool{"pass\xff": true, "\u023ab": true, "\ufffd": true, "\xc3": false, "": false} {
+		entries := []canonicalEntry{{substr: form, placeholder: "<secret>", exact: true}}
+		if got := newCanonicalIndex(entries).byRune != nil; got != indexed {
+			t.Errorf("%q indexed = %t, want %t", form, got, indexed)
+		}
+		text := "é " + form + " \u023ab"
+		assertSameAsReference(t, text, make([]bool, len(text)), entries)
 	}
 }
 
@@ -137,8 +163,12 @@ func TestStartsLikeItsMatches_KnowsTheRunesThatGrow(t *testing.T) {
 			continue
 		}
 		lower := unicode.ToLower(r)
-		if utf8.RuneLen(lower) > utf8.RuneLen(r) && startsLikeItsMatches(string(lower)) {
+		if utf8.RuneLen(lower) > utf8.RuneLen(r) && (canonicalEntry{substr: string(lower)}).startsLikeItsMatches() {
 			t.Errorf("%U takes more bytes in lowercase, %U", r, lower)
+		}
+		// The index reads the lowercase of a form already in lowercase.
+		if unicode.ToLower(lower) != lower {
+			t.Errorf("%U lowercases to %U, which lowercases again", r, lower)
 		}
 	}
 }

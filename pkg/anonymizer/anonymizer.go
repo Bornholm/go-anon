@@ -637,8 +637,6 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 
-		// Convertir en slice triée : matchs longs d'abord (greedy), puis
-		// lexicographique pour garantir un ordre déterministe.
 		canonical := make([]canonicalEntry, 0, len(canonicalMap)+len(exactMap))
 		for substr, placeholder := range canonicalMap {
 			canonical = append(canonical, canonicalEntry{substr, placeholder, false})
@@ -646,15 +644,7 @@ func ConsistencyPass() AnonymizePass {
 		for substr, placeholder := range exactMap {
 			canonical = append(canonical, canonicalEntry{substr, placeholder, true})
 		}
-		sort.Slice(canonical, func(i, j int) bool {
-			if len(canonical[i].substr) != len(canonical[j].substr) {
-				return len(canonical[i].substr) > len(canonical[j].substr)
-			}
-			if canonical[i].substr != canonical[j].substr {
-				return canonical[i].substr < canonical[j].substr
-			}
-			return canonical[i].exact && !canonical[j].exact
-		})
+		sortCanonical(canonical)
 
 		text := result.Text
 

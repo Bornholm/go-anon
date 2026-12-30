@@ -1,6 +1,7 @@
 package anonymizer
 
 import (
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,6 +13,21 @@ type canonicalEntry struct {
 	substr      string // as normalizeForFuzzy gives it, unless exact
 	placeholder string
 	exact       bool // compared byte for byte: the form of a secret
+}
+
+// sortCanonical puts the longest entries first, so that a full name wins over
+// one of its words, then settles a deterministic order.
+func sortCanonical(entries []canonicalEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if len(a.substr) != len(b.substr) {
+			return len(a.substr) > len(b.substr)
+		}
+		if a.substr != b.substr {
+			return a.substr < b.substr
+		}
+		return a.exact && !b.exact
+	})
 }
 
 // matches reports whether candidate, a part of the text as long as e.substr,
@@ -59,7 +75,7 @@ type canonicalIndex struct {
 func newCanonicalIndex(entries []canonicalEntry) canonicalIndex {
 	index := canonicalIndex{all: entries, byRune: make(map[rune][]canonicalEntry)}
 	for _, e := range entries {
-		if !startsLikeItsMatches(e.substr) {
+		if !e.startsLikeItsMatches() {
 			index.byRune = nil
 			return index
 		}
@@ -70,15 +86,21 @@ func newCanonicalIndex(entries []canonicalEntry) canonicalIndex {
 	return index
 }
 
-// startsLikeItsMatches reports whether every text that matches substr starts
-// with its first rune, case aside.
+// startsLikeItsMatches reports whether every text that matches e starts with
+// the first rune of e.substr, case aside.
 //
-// A match has the length of substr before it is trimmed and lowercased. It can
-// only start with a space, or with half a rune, if lowercasing made the rest
-// longer: Ⱥ and Ⱦ take one more byte in lowercase, and an invalid byte becomes
-// U+FFFD, which takes three. Such a form is rare enough not to be indexed.
-func startsLikeItsMatches(substr string) bool {
-	return substr != "" && utf8.ValidString(substr) && !strings.ContainsAny(substr, "ⱥⱦ�")
+// An exact form is its own match: only half a rune at its start could be read
+// as another one in the text. Otherwise a match has the length of the form
+// before it is trimmed and lowercased. It can only start with a space, or with
+// half a rune, if lowercasing made the rest longer: Ⱥ and Ⱦ take one more byte
+// in lowercase, and an invalid byte becomes U+FFFD, which takes three. Such a
+// form is rare enough not to be indexed.
+func (e canonicalEntry) startsLikeItsMatches() bool {
+	if e.exact {
+		r, size := utf8.DecodeRuneInString(e.substr)
+		return size > 0 && (r != utf8.RuneError || size > 1)
+	}
+	return e.substr != "" && utf8.ValidString(e.substr) && !strings.ContainsAny(e.substr, "ⱥⱦ\uFFFD")
 }
 
 // at returns the entries to try at pos.
