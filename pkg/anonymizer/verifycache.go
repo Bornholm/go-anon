@@ -48,7 +48,9 @@ type verifyCacheEntry struct {
 // NewVerificationCache returns a verification cache for WithVerificationCache:
 // it keeps at most maxBytes of reports (roughly 40 bytes per leak plus 240
 // bytes of entry overhead, a deliberate overestimate so that the real cost
-// stays under maxBytes) for about ttl since each was last read.
+// stays under maxBytes) for about ttl since each was last read. The estimate
+// counts the leaks and the report struct, not the payload of a field added
+// later to VerificationReport: such a field must extend leakBytes too.
 //
 // It returns nil for a cache with no room, which disables the caching.
 func NewVerificationCache(maxBytes int, ttl time.Duration) VerificationCache {
@@ -95,6 +97,8 @@ func (c *verifyCache) Store(key VerificationKey, report *VerificationReport) {
 	} else {
 		stored = &VerificationReport{}
 	}
+	// The count covers the leaks and the report header; a payload a field added
+	// later to VerificationReport carries must be counted in leakBytes too.
 	size := verifyCacheEntryOverhead + leakBytes(stored.Leaks)
 	if size > c.maxBytes {
 		return

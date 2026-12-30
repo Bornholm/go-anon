@@ -224,11 +224,12 @@ chaque tour) peut faire répondre la vérification depuis un cache :
 matériau de vérification, calculée avec un secret tiré au démarrage du
 processus : le cache ne voit aucun texte et une entrée ne vaut que dans le
 processus qui l'a produite. Un appel ne produit un hit que si ses placeholders
-sont ceux de l'appel précédent : même `Session` (ou même nonce restauré par
-`NewSessionFromState`) **et** `Config{ConsistentMap: true}` (ou une stratégie
-déterministe : `hash`, ou `WithIndexKey` avec un nonce stable) ; avec la
-configuration par défaut les indices avancent d'un appel à l'autre et chaque
-appel manque.
+sont ceux de l'appel précédent, donc si le nonce et l'index sont stables : le
+nonce d'un placeholder de tag (`tag`, `consistent`) n'est stable que dans une
+`Session` partagée (ou restaurée par `NewSessionFromState`), et sous `hash` le
+placeholder n'en porte pas ; l'index ne l'est que sous `Config{ConsistentMap:
+true}`, ou dérivé par `WithIndexKey` (sauf collision entre deux entités du même
+type). Tout cela ne sert que si le cache est partagé entre les appels.
 
 Le jeu de motifs re-passé sur la sortie est indépendant de la configuration du
 `Recognizer`. Si le pipeline n'a pas activé `WithBuiltinRegexPatterns()`, les

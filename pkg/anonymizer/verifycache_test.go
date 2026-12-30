@@ -191,6 +191,27 @@ func TestVerifyCache_DefaultConfigMissesOnAReplay(t *testing.T) {
 	}
 }
 
+// A Hash placeholder carries no nonce and a digest that is stable by
+// construction: two calls hit without any shared Session, the cache being the
+// only thing shared.
+func TestVerifyCache_HashStrategyHitsWithoutASharedSession(t *testing.T) {
+	entities := []ner.Entity{
+		{Text: "Jean Dupont", Type: ner.TypePER, Start: 0, End: 11, Confidence: 1.0},
+	}
+	cache := &countingCache{VerificationCache: NewVerificationCache(1<<20, time.Hour)}
+	anonymizer := New(&mockRecognizer{entities: entities}, Config{Strategy: Hash})
+	key := HashKey("0123456789abcdef0123456789abcdef")
+
+	for range 2 {
+		if _, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithHashKey(key), WithVerification(), WithVerificationCache(cache)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cache.lookups != 2 || cache.stores != 1 {
+		t.Fatalf("lookups=%d stores=%d, want one miss then a hit under Hash", cache.lookups, cache.stores)
+	}
+}
+
 // A cached report is only given back for the very same input, and the report
 // returned is a copy: editing it does not corrupt the cache.
 func TestVerifyCache_HitReturnsACopyOfTheStoredReport(t *testing.T) {

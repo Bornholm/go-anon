@@ -393,15 +393,23 @@ func WithStrictVerification() AnonymizeOption {
 // verification on when it was off.
 //
 // The material includes the placeholders the call produced, so a hit needs two
-// calls to produce the same ones: a text whose placeholders change from one
-// call to the next always misses. Without a Session the nonce is drawn per
-// call, so every call misses. Sharing one Session (WithSession) or restoring
-// the same nonce with NewSessionFromState keeps the nonce stable, but the
-// indices still follow the session counters unless the Anonymizer has
-// Config{ConsistentMap: true} — or the strategy produces deterministic
-// replacements (Hash, WithIndexKey). Both are needed for a hit: a shared
-// Session and Config{ConsistentMap: true} (or a deterministic strategy), and
-// a cache shared between the calls.
+// calls to produce the same ones, and a cache shared between them. Two things
+// make a placeholder change from one call to the next:
+//
+//   - the nonce of a tag placeholder (TagReplace, Consistent) is drawn per
+//     call unless a Session is shared (WithSession) or the same nonce is
+//     restored with NewSessionFromState. Hash placeholders carry no nonce and
+//     need no Session;
+//   - the index of a tag placeholder follows the session counters unless the
+//     Anonymizer has Config{ConsistentMap: true} (an exact form found in the
+//     session keeps its index); WithIndexKey derives the index from the form
+//     instead, except that a collision with another entity of the same type in
+//     the call shifts it to the next free index.
+//
+// So a shared Session alone does not hit with the default Config: the second
+// call moves to the next index. A hit needs stable nonce and stable index —
+// for TagReplace, a shared Session and Config{ConsistentMap: true}; for Hash,
+// a shared cache is enough.
 func WithVerificationCache(cache VerificationCache) AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.verify = true

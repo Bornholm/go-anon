@@ -157,7 +157,7 @@ func DefaultVerifyPatterns() []ner.RegexPattern {
 // the call, must not change what the cache gives back next. Store is given a
 // report the caller keeps using (the caller of the verification receives it
 // too): the cache must keep its own snapshot of it, not the value pointed at.
-// A newVerificationCache does both by copying the report.
+// NewVerificationCache does both by copying the report.
 //
 // Implementations must be safe for concurrent use: several requests consult
 // the same cache at once, and a Lookup may run while another request Stores.
@@ -211,8 +211,9 @@ func verifyWithCache(original string, res *Result, patterns []ner.RegexPattern, 
 
 // clone returns a copy of the report that shares no slice with it: a caller
 // editing its report cannot rewrite what the cache stored or handed out. It
-// copies the whole report, so a field added to VerificationReport is carried
-// over without touching the cache.
+// copies every field of the report; a field added to VerificationReport that
+// holds a reference (slice, map, pointer) must be copied here as well, or the
+// cache would share it with its caller.
 func (r *VerificationReport) clone() *VerificationReport {
 	if r == nil {
 		return nil
