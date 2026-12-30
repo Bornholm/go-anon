@@ -639,11 +639,6 @@ func ConsistencyPass() AnonymizePass {
 
 		// Convertir en slice triée : matchs longs d'abord (greedy), puis
 		// lexicographique pour garantir un ordre déterministe.
-		type canonicalEntry struct {
-			substr      string
-			placeholder string
-			exact       bool
-		}
 		canonical := make([]canonicalEntry, 0, len(canonicalMap)+len(exactMap))
 		for substr, placeholder := range canonicalMap {
 			canonical = append(canonical, canonicalEntry{substr, placeholder, false})
@@ -664,11 +659,14 @@ func ConsistencyPass() AnonymizePass {
 		text := result.Text
 
 		covered := make([]bool, len(text))
+		marked := make(map[string]bool)
 		for _, ent := range result.Entities {
 			placeholder := result.OriginalToPlaceholder[ent.Text]
-			if placeholder == "" {
+			// Une valeur citée cent fois ne marque ses placeholders qu'une fois.
+			if placeholder == "" || marked[placeholder] {
 				continue
 			}
+			marked[placeholder] = true
 			pos := 0
 			for {
 				idx := strings.Index(text[pos:], placeholder)
@@ -683,50 +681,7 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 
-		var repls []textReplacement
-		for pos := len(text) - 1; pos >= 0; pos-- {
-			if covered[pos] {
-				continue
-			}
-
-			for _, entry := range canonical {
-				end := pos + len(entry.substr)
-				if end > len(text) {
-					continue
-				}
-				// Vérifie qu'aucune position du span n'est déjà couverte
-				// (évite les chevauchements entre remplacements collectés)
-				overlapsCovered := false
-				for i := pos + 1; i < end; i++ {
-					if covered[i] {
-						overlapsCovered = true
-						break
-					}
-				}
-				if overlapsCovered {
-					continue
-				}
-				candidate := text[pos:end]
-				if entry.exact {
-					if candidate != entry.substr {
-						continue
-					}
-				} else if normalizeForFuzzy(candidate) != entry.substr {
-					continue
-				}
-				if !isWordBoundary(text, pos, end) {
-					continue
-				}
-
-				repls = append(repls, textReplacement{pos, end, entry.placeholder})
-				for i := pos; i < end; i++ {
-					covered[i] = true
-				}
-				break
-			}
-		}
-
-		return applyReplacements(text, repls)
+		return applyReplacements(text, findCanonical(text, covered, canonical))
 	}
 }
 
