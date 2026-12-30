@@ -376,7 +376,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		if patterns == nil {
 			patterns = DefaultVerifyPatterns()
 		}
-		report := VerifyWithPatterns(sourceText, result, patterns)
+		report := verifyWithCache(sourceText, result, patterns, params.verifyCache)
 		if params.strictVerify && !report.OK() {
 			// Fail-closed : ni Result, ni texte partiellement anonymisé.
 			// L'erreur ne porte que des offsets et des types.
