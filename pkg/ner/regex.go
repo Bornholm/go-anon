@@ -97,7 +97,11 @@ func RegexEntityFilter(patterns []RegexPattern) EntityFilter {
 		ceded := false // une entité reçue a dû céder une partie de son span
 
 		var newEntities []Entity
+		prefilter := NewRegexPrefilter(text)
 		for _, p := range patterns {
+			if p.Re == nil || !prefilter.MightMatch(p) {
+				continue
+			}
 			conf := p.Confidence
 			if conf == 0 {
 				conf = 1.0

@@ -32,6 +32,7 @@ type anonymizeParams struct {
 	verify         bool
 	strictVerify   bool
 	verifyPatterns []ner.RegexPattern
+	verifyCache    VerificationCache
 
 	// extraEntities : entités détectées hors de cet appel, à unioner avec celles
 	// du recognizer (cf. WithAdditionalEntities).
@@ -378,6 +379,41 @@ func WithStrictVerification() AnonymizeOption {
 	return func(p *anonymizeParams) {
 		p.verify = true
 		p.strictVerify = true
+	}
+}
+
+// WithVerificationCache makes the verification answer from cache when the very
+// same input was already verified (see VerifyWithCache). A nil cache verifies
+// every time, as without the option.
+//
+// It spares a caller replaying the same texts (an agent sends its whole
+// history back on every turn) from re-running the verification, and changes
+// nothing it reports: an entry only gives back the report a full verification
+// of the same material produced. Like WithVerification it turns the
+// verification on when it was off.
+//
+// The material includes the placeholders the call produced, so a hit needs two
+// calls to produce the same ones, and a cache shared between them. Two things
+// make a placeholder change from one call to the next:
+//
+//   - the nonce of a tag placeholder (TagReplace, Consistent) is drawn per
+//     call unless a Session is shared (WithSession) or the same nonce is
+//     restored with NewSessionFromState. Hash placeholders carry no nonce and
+//     need no Session;
+//   - the index of a tag placeholder follows the session counters unless the
+//     Anonymizer has Config{ConsistentMap: true} (an exact form found in the
+//     session keeps its index); WithIndexKey derives the index from the form
+//     instead, except that a collision with another entity of the same type in
+//     the call shifts it to the next free index.
+//
+// So a shared Session alone does not hit with the default Config: the second
+// call moves to the next index. A hit needs stable nonce and stable index —
+// for TagReplace, a shared Session and Config{ConsistentMap: true}; for Hash,
+// a shared cache is enough.
+func WithVerificationCache(cache VerificationCache) AnonymizeOption {
+	return func(p *anonymizeParams) {
+		p.verify = true
+		p.verifyCache = cache
 	}
 }
 

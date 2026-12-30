@@ -102,6 +102,8 @@ type Leak = anonymizer.Leak
 type LeakKind = anonymizer.LeakKind
 type VerificationReport = anonymizer.VerificationReport
 type VerificationError = anonymizer.VerificationError
+type VerificationCache = anonymizer.VerificationCache
+type VerificationKey = anonymizer.VerificationKey
 
 const (
 	LeakKnownEntity               = anonymizer.LeakKnownEntity
@@ -144,10 +146,16 @@ var WithInsecureHash = anonymizer.WithInsecureHash
 var WithVerification = anonymizer.WithVerification
 var WithStrictVerification = anonymizer.WithStrictVerification
 var WithVerifyPatterns = anonymizer.WithVerifyPatterns
+var WithVerificationCache = anonymizer.WithVerificationCache
+var NewVerificationCache = anonymizer.NewVerificationCache
 
 // Verify recontrôle une sortie anonymisée : formes de surface résiduelles,
 // identifiants structurés re-détectables, corruption d'encodage.
 var Verify = anonymizer.Verify
+
+// VerifyWithCache est Verify, répondant depuis le cache quand le même matériau
+// a déjà été vérifié.
+var VerifyWithCache = anonymizer.VerifyWithCache
 
 // DefaultVerifyPatterns liste les expressions régulières re-passées sur la
 // sortie par défaut lors de la vérification.
