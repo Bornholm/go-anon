@@ -70,13 +70,14 @@ func leakyAnonymizer(surface string) *Anonymizer {
 		{Text: surface, Type: ner.TypePER, Start: 0, End: len(surface), Confidence: 1.0},
 	}
 	return New(&mockRecognizer{entities: entities}, Config{
-		Strategy: TagReplace,
-		Passes:   []AnonymizePass{leakyPass(surface)},
+		Strategy:      TagReplace,
+		ConsistentMap: true,
+		Passes:        []AnonymizePass{leakyPass(surface)},
 	})
 }
 
 func fixedEntitiesAnonymizer(entities []ner.Entity) *Anonymizer {
-	return New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace})
+	return New(&mockRecognizer{entities: entities}, Config{Strategy: TagReplace, ConsistentMap: true})
 }
 
 // Entries are keyed on everything the verification reads: a change of any
@@ -170,10 +171,11 @@ func TestVerifyCache_FieldsAreNotAmbiguous(t *testing.T) {
 // A cached report is only given back for the very same input, and the report
 // returned is a copy: editing it does not corrupt the cache.
 func TestVerifyCache_HitReturnsACopyOfTheStoredReport(t *testing.T) {
-	cache := NewVerificationCache(1<<20, time.Hour)
+	cache := &countingCache{VerificationCache: NewVerificationCache(1<<20, time.Hour)}
 	anonymizer := leakyAnonymizer("Jean Dupont")
 
-	first, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache))
+	session := NewSession()
+	first, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache), WithSession(session))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +183,16 @@ func TestVerifyCache_HitReturnsACopyOfTheStoredReport(t *testing.T) {
 		t.Fatal("the leaky pass must be reported")
 	}
 	leaks := len(first.Verification.Leaks)
+	if cache.lookups != 1 || cache.stores != 1 {
+		t.Fatalf("lookups=%d stores=%d, want one miss", cache.lookups, cache.stores)
+	}
 
-	second, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache))
+	second, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache), WithSession(session))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cache.lookups != 2 || cache.stores != 1 {
+		t.Fatalf("lookups=%d stores=%d, want one hit on the same input", cache.lookups, cache.stores)
 	}
 	if len(second.Verification.Leaks) != leaks {
 		t.Fatalf("a cache hit reported %d leaks, the verification %d", len(second.Verification.Leaks), leaks)
@@ -192,12 +200,28 @@ func TestVerifyCache_HitReturnsACopyOfTheStoredReport(t *testing.T) {
 	// Editing the first report (and the second one) must not reach the cache.
 	first.Verification.Leaks[0].Start = 99
 	second.Verification.Leaks[0].Start = 42
-	third, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache))
+	third, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache), WithSession(session))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cache.stores != 1 {
+		t.Fatalf("stores=%d, want the third call to hit too", cache.stores)
+	}
 	if third.Verification.Leaks[0].Start == 99 || third.Verification.Leaks[0].Start == 42 {
 		t.Fatalf("editing a report reached the cache: %v", third.Verification.Leaks)
+	}
+
+	// A fresh session draws another nonce, so the placeholders differ and the
+	// material with them: the report must agree with a full verification.
+	fresh, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache), WithSession(NewSession()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache.stores != 2 {
+		t.Fatalf("stores=%d, want a miss for a material with other placeholders", cache.stores)
+	}
+	if len(fresh.Verification.Leaks) != leaks {
+		t.Fatalf("a miss on another nonce reported %d leaks, the verification %d", len(fresh.Verification.Leaks), leaks)
 	}
 }
 
@@ -205,9 +229,10 @@ func TestVerifyCache_HitReturnsACopyOfTheStoredReport(t *testing.T) {
 // input: hits and misses are indistinguishable to the caller.
 func TestVerifyCache_ReportIsTheOneAFullVerificationGives(t *testing.T) {
 	anonymizer := leakyAnonymizer("Jean Dupont")
-	cache := NewVerificationCache(1<<20, time.Hour)
+	cache := &countingCache{VerificationCache: NewVerificationCache(1<<20, time.Hour)}
+	session := NewSession()
 	for i := range 3 {
-		res, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache))
+		res, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache), WithSession(session))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,6 +246,9 @@ func TestVerifyCache_ReportIsTheOneAFullVerificationGives(t *testing.T) {
 			}
 		}
 	}
+	if cache.lookups != 3 || cache.stores != 1 {
+		t.Fatalf("lookups=%d stores=%d, want one miss then two hits", cache.lookups, cache.stores)
+	}
 }
 
 // The report travels through the cache under a key that holds nothing of the
@@ -229,11 +257,12 @@ func TestVerifyCache_ReportIsTheOneAFullVerificationGives(t *testing.T) {
 func TestVerifyCache_AMissOnADifferentInputIsNotAHit(t *testing.T) {
 	anonymizer := fixedEntitiesAnonymizer(nil)
 	cache := &countingCache{VerificationCache: NewVerificationCache(1<<20, time.Hour)}
+	session := NewSession()
 
-	if _, err := anonymizer.Anonymize(context.Background(), "Écrire à alice@example.com.", WithVerification(), WithVerificationCache(cache)); err != nil {
+	if _, err := anonymizer.Anonymize(context.Background(), "Écrire à alice@example.com.", WithVerification(), WithVerificationCache(cache), WithSession(session)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := anonymizer.Anonymize(context.Background(), "Écrire à bob@example.com.", WithVerification(), WithVerificationCache(cache)); err != nil {
+	if _, err := anonymizer.Anonymize(context.Background(), "Écrire à bob@example.com.", WithVerification(), WithVerificationCache(cache), WithSession(session)); err != nil {
 		t.Fatal(err)
 	}
 	if cache.lookups != 2 || cache.stores != 2 {
@@ -241,7 +270,7 @@ func TestVerifyCache_AMissOnADifferentInputIsNotAHit(t *testing.T) {
 	}
 
 	// The same text twice is one miss and one hit.
-	if _, err := anonymizer.Anonymize(context.Background(), "Écrire à bob@example.com.", WithVerification(), WithVerificationCache(cache)); err != nil {
+	if _, err := anonymizer.Anonymize(context.Background(), "Écrire à bob@example.com.", WithVerification(), WithVerificationCache(cache), WithSession(session)); err != nil {
 		t.Fatal(err)
 	}
 	if cache.lookups != 3 || cache.stores != 2 {
@@ -282,14 +311,18 @@ func TestVerifyCache_NotUsedWithoutTheOption(t *testing.T) {
 // In strict mode a leak found in the cache blocks the request, just as a leak
 // found by a fresh verification does.
 func TestVerifyCache_StrictModeBlocksFromACacheHit(t *testing.T) {
-	cache := NewVerificationCache(1<<20, time.Hour)
+	cache := &countingCache{VerificationCache: NewVerificationCache(1<<20, time.Hour)}
 	anonymizer := leakyAnonymizer("Jean Dupont")
-	if _, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache)); err != nil {
+	session := NewSession()
+	if _, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithVerification(), WithVerificationCache(cache), WithSession(session)); err != nil {
 		t.Fatal(err)
 	}
-	res, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithStrictVerification(), WithVerificationCache(cache))
+	res, err := anonymizer.Anonymize(context.Background(), "Jean Dupont habite ici.", WithStrictVerification(), WithVerificationCache(cache), WithSession(session))
 	if err == nil {
 		t.Fatal("a leak found in the cache must still block the request")
+	}
+	if cache.stores != 1 {
+		t.Fatalf("stores=%d, want the strict call to answer from the cached entry", cache.stores)
 	}
 	if res != nil {
 		t.Fatalf("strict verification returned a result: %+v", res)

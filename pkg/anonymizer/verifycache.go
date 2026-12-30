@@ -47,8 +47,9 @@ type verifyCacheEntry struct {
 
 // NewVerificationCache returns a verification cache for WithVerificationCache:
 // it keeps at
-// most maxBytes of reports (a report costs about 40 bytes per leak, plus its
-// entry) for about ttl since each was last read.
+// most maxBytes of reports (roughly 40 bytes per leak plus about 220 bytes of
+// entry overhead, so the real cost may run a little above maxBytes) for about
+// ttl since each was last read.
 //
 // It returns nil for a cache with no room, which disables the caching.
 func NewVerificationCache(maxBytes int, ttl time.Duration) VerificationCache {
@@ -82,13 +83,7 @@ func (c *verifyCache) Lookup(key VerificationKey) (*VerificationReport, bool) {
 	leaks := entry.leaks
 	c.mu.Unlock()
 
-	report := &VerificationReport{}
-	if len(leaks) > 0 {
-		// A copy: a caller editing its report cannot rewrite what the cache
-		// hands out next.
-		report.Leaks = append([]Leak(nil), leaks...)
-	}
-	return report, true
+	return &VerificationReport{Leaks: append([]Leak(nil), leaks...)}, true
 }
 
 // Store keeps the report under key, as it is now: editing it afterwards does
@@ -132,7 +127,12 @@ func (c *verifyCache) remove(elem *list.Element) {
 	c.bytes -= entry.size
 }
 
-const verifyCacheEntryOverhead = 160
+// verifyCacheEntryOverhead is about what an entry costs besides its leaks:
+// the VerificationReport (40 bytes), the verifyCacheEntry (88), the
+// list.Element (40), the map bucket (about 72 for a 32-byte key and a
+// pointer), so a little over the estimate on purpose: a bound counts real
+// memory.
+const verifyCacheEntryOverhead = 240
 
 // leakBytes is about what a copy of leaks costs: a Leak is 40 bytes, plus the
 // type string it points at, shared once per report.

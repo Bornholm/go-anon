@@ -389,9 +389,17 @@ func WithStrictVerification() AnonymizeOption {
 // It spares a caller replaying the same texts (an agent sends its whole
 // history back on every turn) from re-running the verification, and changes
 // nothing it reports: an entry only gives back the report a full verification
-// of the same material produced.
+// of the same material produced. Like WithVerification it turns the
+// verification on when it was off.
+//
+// The material includes the placeholders the call produced. A caller whose
+// placeholders change between two calls (a new Session per call, or the
+// default session whose nonce is drawn per call) therefore gets no hit: to
+// reuse entries across calls, share one Session (WithSession) or restore the
+// same nonce with NewSessionFromState.
 func WithVerificationCache(cache VerificationCache) AnonymizeOption {
 	return func(p *anonymizeParams) {
+		p.verify = true
 		p.verifyCache = cache
 	}
 }

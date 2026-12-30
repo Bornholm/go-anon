@@ -152,6 +152,9 @@ func DefaultVerifyPatterns() []ner.RegexPattern {
 // The key depends on a secret drawn when the process starts: a cache that
 // outlives the process (persisted, or shared between replicas) never matches
 // and must not be relied on to hit.
+//
+// Implementations must be safe for concurrent use: several requests consult
+// the same cache at once, and a Lookup may run while another request Stores.
 type VerificationCache interface {
 	Lookup(key VerificationKey) (*VerificationReport, bool)
 	Store(key VerificationKey, report *VerificationReport)
@@ -174,6 +177,7 @@ func VerifyWithPatterns(original string, res *Result, patterns []ner.RegexPatter
 // trusted to give back, for a key, the report stored under that key and
 // nothing else; regarding a different input, a cache therefore needs the key
 // of everything the verification reads, which is what VerificationKey is.
+// A nil res verifies nothing and reports no leak, as VerifyWithPatterns does.
 func VerifyWithCache(original string, res *Result, patterns []ner.RegexPattern, cache VerificationCache) *VerificationReport {
 	return verifyWithCache(original, res, patterns, cache)
 }
@@ -187,8 +191,8 @@ func verifyWithCache(original string, res *Result, patterns []ner.RegexPattern, 
 	if cache != nil {
 		key = digestVerifyMaterial(original, res, patterns)
 		if report, ok := cache.Lookup(key); ok && report != nil {
-			// A copy: the cache's own report stays untouched by the caller.
-			return cloneReport(report)
+			// The cache hands out a copy of its own report; it is the caller's.
+			return report
 		}
 	}
 	report := verifyReport(original, res, patterns)
@@ -198,12 +202,19 @@ func verifyWithCache(original string, res *Result, patterns []ner.RegexPattern, 
 	return report
 }
 
-func cloneReport(report *VerificationReport) *VerificationReport {
-	clone := &VerificationReport{}
-	if len(report.Leaks) > 0 {
-		clone.Leaks = append([]Leak(nil), report.Leaks...)
+// clone returns a copy of the report that shares no slice with it: a caller
+// editing its report cannot rewrite what the cache handed out next.
+func (r *VerificationReport) clone() *VerificationReport {
+	if r == nil {
+		return nil
 	}
-	return clone
+	clone := *r
+	if len(r.Leaks) > 0 {
+		clone.Leaks = append([]Leak(nil), r.Leaks...)
+	} else {
+		clone.Leaks = nil
+	}
+	return &clone
 }
 
 // verifyMaterial renders one verification input as length-prefixed fields.
@@ -245,6 +256,9 @@ func digestVerifyMaterial(original string, res *Result, patterns []ner.RegexPatt
 // l'anonymiseur a lui-même écrites l'est beaucoup moins.
 func verifyReport(original string, res *Result, patterns []ner.RegexPattern) *VerificationReport {
 	report := &VerificationReport{}
+	if res == nil {
+		return report
+	}
 	text := res.Text
 
 	// 1. Intégrité d'encodage : une corruption UTF-8 trahit un remplacement
