@@ -79,6 +79,7 @@ jobs:
             FuzzRoundTrip,
             FuzzDeanonymize,
             FuzzVerify,
+            FuzzFindCanonical,
           ]
     steps:
       - uses: actions/checkout@v4
