@@ -174,10 +174,16 @@ func TestStartsLikeItsMatches_KnowsTheRunesThatGrow(t *testing.T) {
 }
 
 func FuzzFindCanonical(f *testing.F) {
-	f.Add("Marie Martin, MARIE et marie martin", "Marie Martin", "Marie")
-	f.Add("x, Ⱥ\xff K", "ⱥ", "k")
-	f.Fuzz(func(t *testing.T, text, a, b string) {
-		assertSameAsReference(t, text, make([]bool, len(text)), testEntries([]string{a, b, a + " " + b, b}))
+	f.Add("Marie Martin, MARIE et marie martin", "Marie Martin", "Marie", uint64(0))
+	f.Add("Marie Martin, MARIE et marie martin", "Marie Martin", "Marie", uint64(1<<8))
+	f.Add("x, \u023a\xff \u212a", "\u2c65", "k", uint64(1<<40))
+	f.Fuzz(func(t *testing.T, text, a, b string, mask uint64) {
+		// The mask covers some bytes of the text, as placeholders do.
+		covered := make([]bool, len(text))
+		for i := range covered {
+			covered[i] = mask>>(i%64)&1 == 1
+		}
+		assertSameAsReference(t, text, covered, testEntries([]string{a, b, a + " " + b, b}))
 	})
 }
 
