@@ -12,7 +12,8 @@ import (
 // conversation names "Marie Dupont" once, then "Dupont".
 //
 // An occurrence found this way is handled as if the recognizer had returned it:
-// a full name takes its placeholder back, a word alone gets one of its own. It
+// a full name takes its placeholder back (a new one without ConsistentMap nor
+// WithIndexKey, as any detected name), a word alone gets one of its own. It
 // is not tied to the full name, which another text may share or contradict.
 //
 // A word alone, or a name of one word, is only searched with a capital letter.
@@ -21,15 +22,15 @@ import (
 type sessionNames struct {
 	known map[string]struct{} // surface forms added
 	// forms and words hold the full names and the words of names under their
-	// last run of letters and digits, which any occurrence contains: a surname
-	// tells more names apart than a first name. A text
-	// only tries the names it holds that run of: a document of many segments
-	// does not search every name in each.
+	// last runs of letters and digits (cf. runKey), which any occurrence
+	// contains. A text only tries the names it holds those runs of: a document
+	// of many segments does not search every name in each, even when thousands
+	// of them share a surname.
 	forms, words nameRuns
 }
 
-// nameRuns maps the last run of a form to the forms that end with it, each
-// by normalized form to its surface.
+// nameRuns maps a runKey to the forms that end with it, each by normalized form
+// to its surface.
 type nameRuns map[string]map[string]string
 
 // add keeps the first surface of a form.
@@ -39,13 +40,22 @@ func (r nameRuns) add(surface string) {
 	if len(runs) == 0 {
 		return
 	}
-	last := runs[len(runs)-1]
-	if r[last] == nil {
-		r[last] = make(map[string]string)
+	key := runKey(runs, len(runs)-1)
+	if r[key] == nil {
+		r[key] = make(map[string]string)
 	}
-	if _, ok := r[last][form]; !ok {
-		r[last][form] = surface
+	if _, ok := r[key][form]; !ok {
+		r[key][form] = surface
 	}
+}
+
+// runKey is the key of a form that ends with the run at last: this run and the
+// one before, if the form has one.
+func runKey(runs []string, last int) string {
+	if last == 0 {
+		return runs[0]
+	}
+	return runs[last-1] + " " + runs[last]
 }
 
 func (n *sessionNames) empty() bool { return n == nil || len(n.known) == 0 }
@@ -89,13 +99,16 @@ func (n *sessionNames) in(text string) (forms, words map[string]nameWord) {
 		return nil, nil
 	}
 	forms, words = make(map[string]nameWord), make(map[string]nameWord)
-	for _, run := range wordRuns(text) {
-		run = strings.ToLower(run)
-		for form, surface := range n.forms[run] {
-			forms[form] = nameWord{surface: surface}
-		}
-		for form, surface := range n.words[run] {
-			words[form] = nameWord{surface: surface, capital: true}
+	runs := wordRuns(strings.ToLower(text))
+	for i := range runs {
+		// A form of one run is under this run alone, any other under two.
+		for _, key := range []string{runs[i], runKey(runs, i)} {
+			for form, surface := range n.forms[key] {
+				forms[form] = nameWord{surface: surface}
+			}
+			for form, surface := range n.words[key] {
+				words[form] = nameWord{surface: surface, capital: true}
+			}
 		}
 	}
 	return forms, words

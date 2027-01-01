@@ -146,7 +146,9 @@ jamais cherchées seules.
 Avec une `Session`, la passe cherche aussi les personnes vues dans un texte
 précédent (un message, un paragraphe) : « Marie Dupont », à la casse près,
 reprend son placeholder, et « Dupont » seul en reçoit un à lui, comme si le
-détecteur l'avait trouvé. Un mot seul n'est alors cherché qu'avec une majuscule :
+détecteur l'avait trouvé. Sans `ConsistentMap` ni `WithIndexKey`, tout nom
+détecté est renuméroté d'un texte à l'autre : un nom retrouvé l'est aussi, et se
+restitue de même. Un mot seul n'est alors cherché qu'avec une majuscule :
 une conversation entière dépasse de loin un texte, et « petit » y est le plus
 souvent un adjectif. Trois limites :
 

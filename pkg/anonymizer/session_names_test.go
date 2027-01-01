@@ -163,18 +163,72 @@ func TestSessionNames_NeverASecret(t *testing.T) {
 	}
 }
 
-func BenchmarkSessionNames_ManyNames(b *testing.B) {
-	sess := NewSession()
-	for i := range 20000 {
-		name := "Marie D" + strings.Repeat("u", i%7+1) + string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676%26))
-		sess.names.add(name)
+// A name found in a later text is numbered as one the recognizer returned,
+// whatever the configuration.
+func TestSessionNames_NumberedAsDetected(t *testing.T) {
+	texts := []string{"Marie Dupont a signé.", "Marie Dupont rappelle."}
+	key := []AnonymizeOption{WithIndexKey(HashKey(strings.Repeat("k", 32)))}
+	for name, c := range map[string]struct {
+		consistent bool
+		opts       []AnonymizeOption
+		same       bool // the second text takes the placeholder of the first
+	}{
+		"default config":    {},
+		"consistent map":    {consistent: true, same: true},
+		"with an index key": {opts: key, same: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := Config{Strategy: TagReplace, ConsistentMap: c.consistent}
+			state := SessionState{Version: 1, Nonce: "abcdef"}
+			run := func(second []string) []string {
+				sess, err := NewSessionFromState(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := anonymizeTurns(t, sess, config, texts, [][]string{{"Marie Dupont"}, second}, c.opts...)
+				for i := range got {
+					if back, _ := Deanonymize(got[i], sess.Mapping); back != texts[i] {
+						t.Errorf("restored %q, want %q", back, texts[i])
+					}
+				}
+				return got
+			}
+			missed, detected := run(nil), run([]string{"Marie Dupont"})
+			if missed[1] != detected[1] {
+				t.Errorf("missed gives %q, detected %q", missed[1], detected[1])
+			}
+			first, _, _ := strings.Cut(missed[0], " ")
+			second, _, _ := strings.Cut(missed[1], " ")
+			if (first == second) != c.same {
+				t.Errorf("placeholders %q then %q, want same=%v", first, second, c.same)
+			}
+		})
 	}
-	anon := New(&mockRecognizer{}, Config{Strategy: TagReplace, ConsistentMap: true})
-	text := strings.Repeat("Il faut que Marie Duaaa rappelle le service demain. ", 20)
-	b.ResetTimer()
-	for range b.N {
-		if _, err := anon.Anonymize(context.Background(), text, WithSession(sess)); err != nil {
-			b.Fatal(err)
-		}
+}
+
+func BenchmarkSessionNames(b *testing.B) {
+	suffix := func(i int) string {
+		return string([]rune{rune('a' + i%26), rune('a' + i/26%26), rune('a' + i/676%26)})
+	}
+	for name, c := range map[string]struct {
+		person func(i int) string
+		text   string
+	}{
+		"distinct surnames": {func(i int) string { return "Marie Du" + suffix(i) + suffix(i/17576) }, "Il faut que Marie Duaaaaaa rappelle le service demain. "},
+		"one surname":       {func(i int) string { return "Ma" + suffix(i) + suffix(i/17576) + " Martin" }, "Il faut que Maaaaaaa Martin rappelle le service demain. "},
+	} {
+		b.Run(name, func(b *testing.B) {
+			sess := NewSession()
+			for i := range 20000 {
+				sess.names.add(c.person(i))
+			}
+			anon := New(&mockRecognizer{}, Config{Strategy: TagReplace, ConsistentMap: true})
+			text := strings.Repeat(c.text, 20)
+			for b.Loop() {
+				if _, err := anon.Anonymize(context.Background(), text, WithSession(sess)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

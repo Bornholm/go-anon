@@ -46,6 +46,9 @@ type anonymizeParams struct {
 // un serveur long-running, deux garde-fous limitent la rétention : maxEntities
 // borne la taille du mapping (cf. SetMaxEntities), et Close() rend les maps
 // collectables une fois le traitement terminé.
+//
+// Une Session ne sert qu'une goroutine à la fois : Anonymize la modifie sans
+// verrou.
 type Session struct {
 	counters              map[ner.EntityType]int
 	consistentCache       map[string]string
