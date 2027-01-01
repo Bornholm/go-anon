@@ -126,6 +126,23 @@ L'ancien format `[TYPE_N]` reste accessible via `WithLegacyPlaceholders()`.
 Attention, c'est un changement incompatible : les consommateurs qui parsent
 `[PERSON_1]` doivent migrer ou activer cette option.
 
+## Mots d'un nom cités seuls
+
+`ConsistencyPass`, active par défaut, remplace aussi les mots d'un nom complet
+que le détecteur a manqués ailleurs dans le même texte (« Dupont » après
+« Marie Dupont ») :
+
+- si un seul nom complet porte le mot, l'occurrence prend son placeholder, et la
+  restitution rend le nom complet. Un nom cité plusieurs fois compte pour un ;
+- si plusieurs noms le portent (« Marie Dupont et Paul Dupont »), elle prend un
+  placeholder à elle, qui restitue « Dupont » : le mot ne part pas en clair, et
+  n'est attribué à aucune des deux personnes.
+
+La recherche ignore la casse : « Marie Petit » masque aussi l'adjectif
+« petit ». Les particules (« Le », « De », « Van »…) et les initiales ne sont
+jamais cherchées seules. La passe ne lit que les noms du texte en cours, pas
+ceux que la session a vus dans un texte précédent.
+
 ## Stratégie `redact` (caviardage)
 
 L'entité est remplacée par un bloc de `█` dont la longueur est **tirée
