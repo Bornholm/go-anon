@@ -46,6 +46,9 @@ type anonymizeParams struct {
 // un serveur long-running, deux garde-fous limitent la rétention : maxEntities
 // borne la taille du mapping (cf. SetMaxEntities), et Close() rend les maps
 // collectables une fois le traitement terminé.
+//
+// Une Session ne sert qu'une goroutine à la fois : Anonymize la modifie sans
+// verrou.
 type Session struct {
 	counters              map[ner.EntityType]int
 	consistentCache       map[string]string
@@ -57,6 +60,11 @@ type Session struct {
 	// (WithReversibleSecrets) : comparés octet pour octet, ils n'entrent jamais
 	// au cache flou, y compris quand une session restaurée le reconstruit.
 	secrets map[string]struct{}
+
+	// names retient les personnes du mapping, que ConsistencyPass recherche
+	// dans les textes suivants. Il n'en contient aucune que OriginalToPlaceholder
+	// n'ait déjà : Redact n'y laisse donc rien.
+	names sessionNames
 
 	// maxEntities borne le nombre d'entrées du mapping (0 = illimité). Au-delà,
 	// Anonymize échoue avec ErrSessionFull plutôt que de croître sans fin.
@@ -107,6 +115,7 @@ func (s *Session) Close() {
 	s.Mapping = nil
 	s.OriginalToPlaceholder = nil
 	s.secrets = nil
+	s.names = sessionNames{}
 	s.closed = true
 }
 
@@ -156,6 +165,11 @@ type SessionState struct {
 	// une version antérieure le refuse plutôt que de mettre ces secrets au
 	// cache flou.
 	Secrets []string `json:"secrets,omitempty"`
+	// Names liste, triées, les formes de surface du mapping qui sont des
+	// personnes, recherchées dans les textes suivants. Une version antérieure
+	// ignore le champ, et ne les recherche pas : le format ne change pas de
+	// version pour autant.
+	Names []string `json:"names,omitempty"`
 }
 
 // State projette la session dans sa forme sérialisable. Les maps sont copiées :
@@ -171,6 +185,7 @@ func (s *Session) State() SessionState {
 	maps.Copy(st.Counters, s.counters)
 	maps.Copy(st.Mapping, s.Mapping)
 	maps.Copy(st.OriginalToPlaceholder, s.OriginalToPlaceholder)
+	st.Names = s.names.surfaces()
 	if len(s.secrets) > 0 {
 		st.Secrets = slices.Sorted(maps.Keys(s.secrets))
 	} else {
@@ -206,6 +221,11 @@ func NewSessionFromState(st SessionState) (*Session, error) {
 			continue
 		}
 		s.consistentCache[normalizeForFuzzy(original)] = placeholder
+	}
+	for _, name := range st.Names {
+		if _, ok := s.OriginalToPlaceholder[name]; ok && !s.hasSecret(name) {
+			s.names.add(name)
+		}
 	}
 	return s, nil
 }
