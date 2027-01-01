@@ -103,6 +103,19 @@ type Result struct {
 	// ou de la session) que portent les entités, que ConsistencyPass ne
 	// rapproche que par leur forme exacte.
 	secretSurfaces map[string]bool
+	// assign, le temps des passes : attribue un placeholder à une entité que le
+	// recognizer n'a pas rendue, comme à celles qu'il a rendues.
+	assign func(ner.Entity) (string, error)
+	// isSecret, le temps des passes : la forme est celle d'un secret, de
+	// l'appel ou de la session.
+	isSecret func(string) bool
+	// redraw, le temps des passes et sous Redact : tire un nouveau bloc.
+	redraw func() (string, error)
+	// passErr retient l'erreur d'une passe, dont la signature n'en rend pas.
+	passErr error
+	// completed liste les entités ajoutées par assign : absentes de Entities,
+	// dont les offsets sont ceux du recognizer.
+	completed []ner.Entity
 }
 
 // New crée un nouvel Anonymizer. Si config.Passes est nil, les passes par
@@ -246,16 +259,19 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			secrets[ent.Text] = true
 		}
 	}
-	for _, ent := range assignOrder {
+	assign := func(ent ner.Entity) error {
 		// Les secrets court-circuitent toute stratégie : ni mapping, ni cache de
 		// cohérence, ni pseudonyme stable. Ils sont caviardés et perdus, sauf
 		// WithReversibleSecrets (cf. reversibleSecret).
 		secret := ner.IsSecretType(ent.Type)
 		if secret && !a.reversibleSecret(ent, params) {
-			continue
+			return nil
 		}
 
-		var replacement string
+		var (
+			replacement string
+			err         error
+		)
 		// exact : la forme est celle d'un secret, ni lue ni écrite au cache
 		// flou.
 		exact := secret
@@ -299,7 +315,7 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 				replacement, err = a.sequentialReplacement(ent, counters, params, result.Mapping)
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if useConsistentCache && !exact {
 				// Clé clonée : normalizeForFuzzy peut renvoyer une sous-chaîne du
@@ -309,6 +325,12 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 		result.Mapping[replacement] = ent.Text
 		result.OriginalToPlaceholder[ent.Text] = replacement
+		return nil
+	}
+	for _, ent := range assignOrder {
+		if err := assign(ent); err != nil {
+			return nil, err
+		}
 	}
 
 	// Associer chaque entité à son replacement.
@@ -366,10 +388,28 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			result.secretSurfaces[e.Text] = true
 		}
 	}
+	result.isSecret = func(text string) bool {
+		return secrets[text] || params.session.hasSecret(text)
+	}
+	result.assign = func(ent ner.Entity) (string, error) {
+		if err := assign(ent); err != nil {
+			return "", err
+		}
+		result.completed = append(result.completed, ent)
+		return result.OriginalToPlaceholder[ent.Text], nil
+	}
+	if a.config.Strategy == Redact {
+		result.redraw = func() (string, error) {
+			return redactBlock(a.config.RedactMinRunes, a.config.RedactMaxRunes)
+		}
+	}
 	for _, pass := range a.config.Passes {
 		result.Text = pass(text, result)
+		if result.passErr != nil {
+			return nil, result.passErr
+		}
 	}
-	result.secretSurfaces = nil
+	result.secretSurfaces, result.isSecret, result.assign, result.redraw = nil, nil, nil, nil
 
 	if params.verify {
 		patterns := params.verifyPatterns
@@ -397,6 +437,8 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 	if a.config.Strategy == Redact {
 		a.dropRedactedMappings(result)
 	}
+	// Gardée au-delà, la liste ferait survivre des formes caviardées.
+	result.completed = nil
 
 	// La forme de surface d'un secret ne doit pas ressortir dans
 	// Result.Entities : l'appelant la sérialiserait dans une réponse HTTP ou un
@@ -460,9 +502,11 @@ func (a *Anonymizer) replace(ent ner.Entity, index int, params *anonymizeParams)
 // caviardage, en ne conservant que les types dotés d'un CustomReplacer.
 func (a *Anonymizer) dropRedactedMappings(result *Result) {
 	keep := make(map[string]bool)
-	for _, ent := range result.Entities {
-		if _, ok := a.config.CustomReplacers[ent.Type]; ok {
-			keep[ent.Text] = true
+	for _, entities := range [][]ner.Entity{result.Entities, result.completed} {
+		for _, ent := range entities {
+			if _, ok := a.config.CustomReplacers[ent.Type]; ok {
+				keep[ent.Text] = true
+			}
 		}
 	}
 
@@ -557,6 +601,10 @@ func redactSecretEntities(entities []ner.Entity, knownSecret func(string) bool) 
 // ConsistencyPass retourne une AnonymizePass qui remplace dans le texte anonymisé
 // les occurrences résiduelles de texte d'entité connue par leur placeholder.
 // Utile quand le NER n'a pas détecté toutes les occurrences d'une même entité.
+//
+// Les mots d'un nom complet (PER de plusieurs mots) sont cherchés seuls aussi.
+// Porté par un seul nom, un mot prend son placeholder ; porté par plusieurs, il
+// en reçoit un à lui (cf. completeNameWords).
 func ConsistencyPass() AnonymizePass {
 	return func(original string, result *Result) string {
 		if len(result.Entities) == 0 {
@@ -594,49 +642,6 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 
-		// Pour les entités PER multi-mots, ajouter chaque token majuscule
-		// séparément afin de couvrir les occurrences du prénom ou nom seul.
-		// Ne pas ajouter les tokens qui apparaissent dans plusieurs entités PER
-		// (évite les conflits sur les noms partagés comme "Dupont").
-		perTokenCount := make(map[string]int)
-		for _, ent := range result.Entities {
-			if ent.Type != ner.TypePER {
-				continue
-			}
-			for _, tok := range strings.Fields(ent.Text) {
-				runes := []rune(tok)
-				if len(runes) > 0 && unicode.IsUpper(runes[0]) {
-					perTokenCount[normalizeForFuzzy(tok)]++
-				}
-			}
-		}
-		for _, ent := range sortedByType {
-			if ent.Type != ner.TypePER || result.secretSurfaces[ent.Text] {
-				continue
-			}
-			placeholder := result.OriginalToPlaceholder[ent.Text]
-			if placeholder == "" {
-				continue
-			}
-			tokens := strings.Fields(ent.Text)
-			if len(tokens) <= 1 {
-				continue
-			}
-			for _, tok := range tokens {
-				runes := []rune(tok)
-				if len(runes) == 0 || !unicode.IsUpper(runes[0]) {
-					continue
-				}
-				norm := normalizeForFuzzy(tok)
-				if perTokenCount[norm] > 1 {
-					continue
-				}
-				if _, exists := canonicalMap[norm]; !exists {
-					canonicalMap[norm] = placeholder
-				}
-			}
-		}
-
 		canonical := make([]canonicalEntry, 0, len(canonicalMap)+len(exactMap))
 		for substr, placeholder := range canonicalMap {
 			canonical = append(canonical, canonicalEntry{substr, placeholder, false})
@@ -671,7 +676,31 @@ func ConsistencyPass() AnonymizePass {
 			}
 		}
 
-		return applyReplacements(text, findCanonical(text, covered, canonical))
+		// Les formes entières d'abord, les mots de nom ensuite : un nom complet
+		// manqué par le recognizer prend son placeholder d'un seul tenant, pas
+		// un par mot.
+		repls := findCanonical(text, covered, canonical)
+		words, err := completeNameWords(text, covered, nameWordEntries(result, canonicalMap), result)
+		if err != nil {
+			result.passErr = err
+			return result.Text
+		}
+		repls = append(repls, words...)
+		// Sous Redact, un bloc par occurrence, comme pour les entités détectées :
+		// une longueur commune relierait deux mentions. Le remplaçant d'un
+		// CustomReplacer, lui, reste le même.
+		for i := range repls {
+			if result.redraw == nil || strings.Trim(repls[i].placeholder, redactChar) != "" {
+				continue
+			}
+			if repls[i].placeholder, err = result.redraw(); err != nil {
+				result.passErr = err
+				return result.Text
+			}
+		}
+		sort.Slice(repls, func(i, j int) bool { return repls[i].start > repls[j].start })
+
+		return applyReplacements(text, repls)
 	}
 }
 
