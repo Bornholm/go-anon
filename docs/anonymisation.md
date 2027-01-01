@@ -139,7 +139,8 @@ que le détecteur a manqués ailleurs dans le même texte (« Dupont » après
   n'est attribué à aucune des deux personnes.
 
 La recherche ignore la casse : « Marie Petit » masque aussi l'adjectif
-« petit ». Les particules (« Le », « De », « Van »…) et les initiales ne sont
+« petit ». La restitution rend la casse du nom complet : « DUPONT » revient
+« Dupont ». Les particules (« Le », « De », « Van »…) et les initiales ne sont
 jamais cherchées seules. La passe ne lit que les noms du texte en cours, pas
 ceux que la session a vus dans un texte précédent.
 

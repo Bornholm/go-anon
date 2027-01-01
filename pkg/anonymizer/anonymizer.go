@@ -109,6 +109,8 @@ type Result struct {
 	// isSecret, le temps des passes : la forme est celle d'un secret, de
 	// l'appel ou de la session.
 	isSecret func(string) bool
+	// redraw, le temps des passes et sous Redact : tire un nouveau bloc.
+	redraw func() (string, error)
 	// passErr retient l'erreur d'une passe, dont la signature n'en rend pas.
 	passErr error
 	// completed liste les entités ajoutées par assign : absentes de Entities,
@@ -396,13 +398,18 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		result.completed = append(result.completed, ent)
 		return result.OriginalToPlaceholder[ent.Text], nil
 	}
+	if a.config.Strategy == Redact {
+		result.redraw = func() (string, error) {
+			return redactBlock(a.config.RedactMinRunes, a.config.RedactMaxRunes)
+		}
+	}
 	for _, pass := range a.config.Passes {
 		result.Text = pass(text, result)
 		if result.passErr != nil {
 			return nil, result.passErr
 		}
 	}
-	result.secretSurfaces, result.isSecret, result.assign = nil, nil, nil
+	result.secretSurfaces, result.isSecret, result.assign, result.redraw = nil, nil, nil, nil
 
 	if params.verify {
 		patterns := params.verifyPatterns
@@ -679,6 +686,18 @@ func ConsistencyPass() AnonymizePass {
 			return result.Text
 		}
 		repls = append(repls, words...)
+		// Sous Redact, un bloc par occurrence, comme pour les entités détectées :
+		// une longueur commune relierait deux mentions. Le remplaçant d'un
+		// CustomReplacer, lui, reste le même.
+		for i := range repls {
+			if result.redraw == nil || strings.Trim(repls[i].placeholder, redactChar) != "" {
+				continue
+			}
+			if repls[i].placeholder, err = result.redraw(); err != nil {
+				result.passErr = err
+				return result.Text
+			}
+		}
 		sort.Slice(repls, func(i, j int) bool { return repls[i].start > repls[j].start })
 
 		return applyReplacements(text, repls)

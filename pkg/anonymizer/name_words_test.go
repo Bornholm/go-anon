@@ -159,3 +159,38 @@ func TestConsistencyPass_SharedWordCountsInTheSessionCap(t *testing.T) {
 		t.Fatalf("got %v, want ErrSessionFull", err)
 	}
 }
+
+func TestConsistencyPass_RedactDrawsOneBlockPerOccurrence(t *testing.T) {
+	const missed = 40
+	for name, words := range map[string]string{
+		"a shared word":           "Dupont",
+		"a word of a single name": "Paul",
+		"a full name":             "Marie Dupont",
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := "Marie Dupont et Paul Dupont : " + strings.Repeat(words+", ", missed)
+			result, err := New(detecting(text, "Marie Dupont", "Paul Dupont"), Config{Strategy: Redact, ConsistentMap: true}).
+				Anonymize(context.Background(), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, list, _ := strings.Cut(result.Text, " : ")
+			blocks := strings.Split(strings.TrimSuffix(list, ", "), ", ")
+			if len(blocks) != missed {
+				t.Fatalf("got %d blocks, want %d: %q", len(blocks), missed, result.Text)
+			}
+			lengths := make(map[int]bool)
+			for _, block := range blocks {
+				if strings.Trim(block, redactChar) != "" {
+					t.Fatalf("not a block: %q", block)
+				}
+				lengths[len(block)] = true
+			}
+			// Five lengths are possible: forty draws give a single one with
+			// probability 5^-39.
+			if len(lengths) < 2 {
+				t.Errorf("every occurrence has the same length: %q", result.Text)
+			}
+		})
+	}
+}
