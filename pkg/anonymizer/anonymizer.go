@@ -109,6 +109,9 @@ type Result struct {
 	// isSecret, le temps des passes : la forme est celle d'un secret, de
 	// l'appel ou de la session.
 	isSecret func(string) bool
+	// sessionNames, le temps des passes : les noms que la session a vus dans un
+	// texte précédent, ou nil.
+	sessionNames *sessionNames
 	// redraw, le temps des passes et sous Redact : tire un nouveau bloc.
 	redraw func() (string, error)
 	// passErr retient l'erreur d'une passe, dont la signature n'en rend pas.
@@ -398,6 +401,9 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		result.completed = append(result.completed, ent)
 		return result.OriginalToPlaceholder[ent.Text], nil
 	}
+	if params.session != nil {
+		result.sessionNames = &params.session.names
+	}
 	if a.config.Strategy == Redact {
 		result.redraw = func() (string, error) {
 			return redactBlock(a.config.RedactMinRunes, a.config.RedactMaxRunes)
@@ -409,7 +415,8 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 			return nil, result.passErr
 		}
 	}
-	result.secretSurfaces, result.isSecret, result.assign, result.redraw = nil, nil, nil, nil
+	result.secretSurfaces, result.isSecret, result.assign = nil, nil, nil
+	result.redraw, result.sessionNames = nil, nil
 
 	if params.verify {
 		patterns := params.verifyPatterns
@@ -471,6 +478,16 @@ func (a *Anonymizer) Anonymize(ctx context.Context, text string, opts ...Anonymi
 		}
 		for k, v := range result.OriginalToPlaceholder {
 			params.session.OriginalToPlaceholder[strings.Clone(k)] = v
+		}
+		for _, ent := range result.Entities {
+			if ent.Type != ner.TypePER || secrets[ent.Text] || params.session.hasSecret(ent.Text) {
+				continue
+			}
+			// Absente du mapping, la forme est caviardée, ou masquée parce
+			// qu'un secret la porte : la session ne la retient pas.
+			if _, kept := result.OriginalToPlaceholder[ent.Text]; kept {
+				params.session.names.add(ent.Text)
+			}
 		}
 		for secret := range secrets {
 			// Sous Redact, dropRedactedMappings a pu retirer l'entrée.
@@ -604,10 +621,11 @@ func redactSecretEntities(entities []ner.Entity, knownSecret func(string) bool) 
 //
 // Les mots d'un nom complet (PER de plusieurs mots) sont cherchés seuls aussi.
 // Porté par un seul nom, un mot prend son placeholder ; porté par plusieurs, il
-// en reçoit un à lui (cf. completeNameWords).
+// en reçoit un à lui (cf. completeNameWords). Avec une Session, les noms vus
+// dans un texte précédent sont cherchés aussi (cf. sessionNames).
 func ConsistencyPass() AnonymizePass {
 	return func(original string, result *Result) string {
-		if len(result.Entities) == 0 {
+		if len(result.Entities) == 0 && result.sessionNames.empty() {
 			return result.Text
 		}
 
@@ -644,10 +662,10 @@ func ConsistencyPass() AnonymizePass {
 
 		canonical := make([]canonicalEntry, 0, len(canonicalMap)+len(exactMap))
 		for substr, placeholder := range canonicalMap {
-			canonical = append(canonical, canonicalEntry{substr, placeholder, false})
+			canonical = append(canonical, canonicalEntry{substr: substr, placeholder: placeholder})
 		}
 		for substr, placeholder := range exactMap {
-			canonical = append(canonical, canonicalEntry{substr, placeholder, true})
+			canonical = append(canonical, canonicalEntry{substr: substr, placeholder: placeholder, exact: true})
 		}
 		sortCanonical(canonical)
 
@@ -678,14 +696,18 @@ func ConsistencyPass() AnonymizePass {
 
 		// Les formes entières d'abord, les mots de nom ensuite : un nom complet
 		// manqué par le recognizer prend son placeholder d'un seul tenant, pas
-		// un par mot.
+		// un par mot. À chaque étape, les noms du texte avant ceux que la session
+		// a vus dans un texte précédent.
 		repls := findCanonical(text, covered, canonical)
-		words, err := completeNameWords(text, covered, nameWordEntries(result, canonicalMap), result)
-		if err != nil {
-			result.passErr = err
-			return result.Text
+		knownForms, knownWords := result.sessionNames.in(text)
+		for _, names := range []map[string]nameWord{knownForms, nameWordEntries(result, canonicalMap), knownWords} {
+			found, err := completeNameWords(text, covered, names, result)
+			if err != nil {
+				result.passErr = err
+				return result.Text
+			}
+			repls = append(repls, found...)
 		}
-		repls = append(repls, words...)
 		// Sous Redact, un bloc par occurrence, comme pour les entités détectées :
 		// une longueur commune relierait deux mentions. Le remplaçant d'un
 		// CustomReplacer, lui, reste le même.
@@ -693,10 +715,12 @@ func ConsistencyPass() AnonymizePass {
 			if result.redraw == nil || strings.Trim(repls[i].placeholder, redactChar) != "" {
 				continue
 			}
-			if repls[i].placeholder, err = result.redraw(); err != nil {
+			block, err := result.redraw()
+			if err != nil {
 				result.passErr = err
 				return result.Text
 			}
+			repls[i].placeholder = block
 		}
 		sort.Slice(repls, func(i, j int) bool { return repls[i].start > repls[j].start })
 

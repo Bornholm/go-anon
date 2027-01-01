@@ -34,14 +34,17 @@ func isNameWord(word string) bool {
 	return letters >= 2 && !nameParticles[normalizeForFuzzy(word)]
 }
 
-// nameWord is a word of the full names of the call, which ConsistencyPass looks
-// for alone in the text.
+// nameWord is a word of a full name, which ConsistencyPass looks for alone in
+// the text, or a whole name an earlier text of the session holds.
 type nameWord struct {
-	surface string // as the first full name writes it
+	surface string // as the first name that carries it writes it
 	// placeholder of the only full name that carries the word. Empty when
 	// several do: the word may name any of them, so it gets a placeholder of
-	// its own rather than one of theirs, and is never left readable.
+	// its own rather than one of theirs, and is never left readable. Empty too
+	// for a name of the session: it is then treated as one just detected.
 	placeholder string
+	// capital restricts the search to the occurrences with a capital letter.
+	capital bool
 }
 
 // nameWordEntries returns the words of the full names (PER of several words) of
@@ -87,15 +90,15 @@ func completeNameWords(text string, covered []bool, words map[string]nameWord, r
 	for key, word := range words {
 		switch {
 		case word.placeholder != "":
-			entries = append(entries, canonicalEntry{key, word.placeholder, false})
+			entries = append(entries, canonicalEntry{substr: key, placeholder: word.placeholder})
 		case result.assign == nil:
 			// The pass was called outside Anonymize: nothing numbers the
 			// placeholders.
 		case result.isSecret(word.surface):
 			// The form of a secret is only ever matched byte for byte.
-			entries = append(entries, canonicalEntry{word.surface, "", true})
+			entries = append(entries, canonicalEntry{substr: word.surface, exact: true})
 		default:
-			entries = append(entries, canonicalEntry{key, "", false})
+			entries = append(entries, canonicalEntry{substr: key, capital: word.capital})
 		}
 	}
 	sortCanonical(entries)

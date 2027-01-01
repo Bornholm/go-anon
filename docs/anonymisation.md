@@ -141,8 +141,23 @@ que le détecteur a manqués ailleurs dans le même texte (« Dupont » après
 La recherche ignore la casse : « Marie Petit » masque aussi l'adjectif
 « petit ». La restitution rend la casse du nom complet : « DUPONT » revient
 « Dupont ». Les particules (« Le », « De », « Van »…) et les initiales ne sont
-jamais cherchées seules. La passe ne lit que les noms du texte en cours, pas
-ceux que la session a vus dans un texte précédent.
+jamais cherchées seules.
+
+Avec une `Session`, la passe cherche aussi les personnes vues dans un texte
+précédent (un message, un paragraphe) : « Marie Dupont », à la casse près,
+reprend son placeholder, et « Dupont » seul en reçoit un à lui, comme si le
+détecteur l'avait trouvé. Un mot seul n'est alors cherché qu'avec une majuscule :
+une conversation entière dépasse de loin un texte, et « petit » y est le plus
+souvent un adjectif. Trois limites :
+
+- un nom n'est pas cherché dans les textes traités avant lui ;
+- la vérification ne relit que le mapping de l'appel : elle ne signale pas
+  « dupont » en minuscules, connu d'un texte précédent ;
+- sous `redact`, la session ne retient aucune forme caviardée, donc aucun nom.
+
+`SessionState` porte ces noms dans `Names`, tous déjà dans le mapping. Un état
+écrit par une version antérieure n'en a pas : la recherche reprend avec les
+textes suivants.
 
 ## Stratégie `redact` (caviardage)
 

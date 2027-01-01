@@ -13,6 +13,7 @@ type canonicalEntry struct {
 	substr      string // as normalizeForFuzzy gives it, unless exact
 	placeholder string
 	exact       bool // compared byte for byte: the form of a secret
+	capital     bool // only matches a text that starts with a capital letter
 }
 
 // sortCanonical puts the longest entries first, so that a full name wins over
@@ -35,6 +36,11 @@ func sortCanonical(entries []canonicalEntry) {
 func (e canonicalEntry) matches(candidate string) bool {
 	if e.exact {
 		return candidate == e.substr
+	}
+	if e.capital {
+		if r, _ := utf8.DecodeRuneInString(candidate); !unicode.IsUpper(r) {
+			return false
+		}
 	}
 	// normalizeForFuzzy allocates, and almost every candidate differs within
 	// its first bytes. An ASCII byte lowercases to one byte: as long as only
